@@ -4,4 +4,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "IRA-Android"
-include(":app")
+include(":app", ":brain")

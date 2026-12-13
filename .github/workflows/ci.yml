@@ -13,14 +13,82 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Pick the IRA-OS branch (same name as this branch if it exists, else main)
+        id: iraos
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/rishu-o2/IRA-OS.git "$branch" >/dev/null; then
+            echo "ref=$branch" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
+      - name: IRA-OS (Python code bundled into the IRA Brain app)
+        uses: actions/checkout@v4
+        with:
+          repository: rishu-o2/IRA-OS
+          ref: ${{ steps.iraos.outputs.ref }}
+          path: IRA-OS
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
+      - uses: actions/setup-python@v5   # Chaquopy needs a matching Python on the build machine
+        with:
+          python-version: "3.13"
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew testDebugUnitTest assembleDebug --console=plain
+      - run: ./gradlew testDebugUnitTest assembleDebug -PiraOsDir=IRA-OS --console=plain
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: unit-test-reports
           path: app/build/reports/tests/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ira-brain-debug-apk
+          path: brain/build/outputs/apk/debug/*.apk
+
+  brain-on-emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick the IRA-OS branch (same name as this branch if it exists, else main)
+        id: iraos
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          if git ls-remote --exit-code --heads https://github.com/rishu-o2/IRA-OS.git "$branch" >/dev/null; then
+            echo "ref=$branch" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=main" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          repository: rishu-o2/IRA-OS
+          ref: ${{ steps.iraos.outputs.ref }}
+          path: IRA-OS
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Enable KVM for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run the brain inside the app on an Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: ./gradlew :brain:connectedDebugAndroidTest -PiraOsDir=IRA-OS --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: brain-on-device-reports
+          path: brain/build/reports/androidTests/
