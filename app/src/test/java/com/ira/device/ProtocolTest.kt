@@ -2,7 +2,7 @@ package com.ira.device
 
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.WebSocketListener
+import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -13,7 +13,7 @@ class ProtocolTest {
     @Test fun authHeaderAndExactCapabilitiesAreSent() = runBlocking {
         val server = MockWebServer()
         var body = ""
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : ClosingListener() {
             override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
                 body = text
                 webSocket.send("""{"reply":"ok","actions":[],"remembered":[]}""")
@@ -31,7 +31,7 @@ class ProtocolTest {
 
     @Test fun policyCloseMapsToAuthFailure() = runBlocking {
         val server = MockWebServer()
-        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : ClosingListener() {
             override fun onMessage(webSocket: okhttp3.WebSocket, bytes: ByteString) {}
             override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) { webSocket.close(1008, "policy") }
         }))

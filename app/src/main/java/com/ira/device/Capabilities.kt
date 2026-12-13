@@ -12,6 +12,18 @@ fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
     val names = listOf("set_volume", "flashlight", "open_app", "get_battery")
+
+    /** Exact argument formats sent to IRA-OS in the hello frame. */
+    fun specs(available: List<String>, allowedPackages: Set<String>): List<CapabilitySpec> = available.mapNotNull { name ->
+        when (name) {
+            "set_volume" -> CapabilitySpec(name, mapOf("level" to ArgSpec("int", 0, 100)), "Set the phone's media volume in percent")
+            "flashlight" -> CapabilitySpec(name, mapOf("on" to ArgSpec("bool")), "Turn the phone's flashlight on or off")
+            "open_app" -> CapabilitySpec(name, mapOf("package_name" to ArgSpec("string")),
+                "Open an app on the phone. Allowed package names: " + allowedPackages.sorted().joinToString(", "))
+            "get_battery" -> CapabilitySpec(name, emptyMap(), "Read the phone's battery level")
+            else -> null
+        }
+    }
     fun requiresConfirmation(action: DeviceAction): Boolean = action.requiresConfirmation || listOf("send", "delete", "call", "purchase", "command").any { action.capability.contains(it, true) }
     fun validate(capability: String, args: JSONObject) {
         when (capability) {
@@ -77,6 +89,26 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
         validate(action, deviceId)
         val executor = executors[action.capability] ?: error("Unknown capability: ${action.capability}")
         return executor.execute(action.args)
+    }
+
+    /**
+     * Run an action another device asked for. Returns (ok, message) for IRA-OS.
+     * Nobody may be looking at the phone, so anything needing a local "Yes" is refused,
+     * and so is opening an app while IRA is in the background (Android blocks it).
+     */
+    fun executeRemote(remote: RemoteAction, appVisible: Boolean, hasCameraPermission: Boolean): Pair<Boolean, String> {
+        val action = remote.action
+        return try {
+            validate(action, action.device)
+            when {
+                CapabilityPolicy.requiresConfirmation(action) -> false to "That needs to be approved on the phone itself."
+                action.capability == "open_app" && !appVisible -> false to "Android only lets IRA open apps while it is on screen."
+                action.capability == "flashlight" && !hasCameraPermission -> false to "Open IRA on the phone once to allow flashlight control."
+                else -> true to execute(action, action.device)
+            }
+        } catch (e: Exception) {
+            false to (e.message ?: "The phone refused that action.")
+        }
     }
 
     fun validate(action: DeviceAction, deviceId: String) {
