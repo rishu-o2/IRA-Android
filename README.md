@@ -28,11 +28,13 @@ Token:     a device token from `python -m ira_os.devices add "Phone" phone` on t
 
 ## Real phone over Tailscale
 
-Install and connect Tailscale on the phone and laptop. Configure IRA-OS to listen on an address reachable through the laptop's Tailscale interface and allow the phone through the host firewall. Pair using the laptop's MagicDNS name, for example:
+Install and connect Tailscale on the phone. When IRA-OS runs on an always-on server with Tailscale Serve (see IRA-OS `deploy/DEPLOY.md`), pair with the server's HTTPS address. No port number is needed:
 
 ```text
-wss://my-laptop.example.ts.net:8765/v1/device
+wss://ira-brain.your-tailnet.ts.net/v1/device
 ```
+
+If the brain still runs on your laptop instead, use the laptop's MagicDNS name and port, for example `ws://my-laptop.your-tailnet.ts.net:8765/v1/device`.
 
 Use `wss://` for remote connections. The app accepts cleartext `ws://` only for localhost/127.0.0.1, the emulator host `10.0.2.2`, and `*.ts.net`; TLS protects the bearer token and conversation in transit on other networks.
 
