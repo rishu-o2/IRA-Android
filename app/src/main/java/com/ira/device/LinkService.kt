@@ -70,7 +70,7 @@ class LinkService : Service() {
             return START_NOT_STICKY
         }
         val allowed = settings.allowedPackages
-        link.start(BrainLink.Config(settings.url, settings.token, settings.deviceId, settings.deviceName) {
+        link.start(BrainLink.Config(settings.urls, settings.token, settings.deviceId, settings.deviceName) {
             val registry = CapabilityRegistry(this, allowed)
             CapabilityPolicy.specs(registry.capabilities, allowed)
         })

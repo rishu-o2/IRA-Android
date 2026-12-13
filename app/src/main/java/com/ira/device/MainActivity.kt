@@ -67,6 +67,9 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     val settings = remember { DeviceSettings(context) }
     val client = remember { BrainClient() }
     var url by remember { mutableStateOf(settings.url) }
+    var standbyUrl by remember { mutableStateOf(settings.standbyUrl) }
+    // A confirmation must be answered by the brain that asked for it.
+    var lastUrl by remember { mutableStateOf(settings.url) }
     var token by remember { mutableStateOf(settings.token) }
     var deviceName by remember { mutableStateOf(settings.deviceName) }
     var stayConnected by remember { mutableStateOf(settings.stayConnected) }
@@ -105,16 +108,17 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
             statusMessage = "Enter a brain URL and token to pair."
             return
         }
-        val validEndpoint = runCatching {
-            val endpoint = java.net.URI(url.trim())
+        fun validEndpoint(value: String) = runCatching {
+            val endpoint = java.net.URI(value.trim())
             endpoint.scheme in setOf("ws", "wss") && !endpoint.host.isNullOrBlank() &&
                 endpoint.path == "/v1/device" && endpoint.rawUserInfo == null && endpoint.rawQuery == null && endpoint.rawFragment == null
         }.getOrDefault(false)
-        if (!validEndpoint) {
+        if (!validEndpoint(url) || (standbyUrl.isNotBlank() && !validEndpoint(standbyUrl))) {
             statusMessage = "Use ws:// or wss:// with the /v1/device path. Keep the token in its field, not the URL."
             return
         }
         settings.url = url
+        settings.standbyUrl = standbyUrl
         settings.token = token
         settings.deviceName = deviceName
         settings.stayConnected = stayConnected
@@ -133,7 +137,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
             val link = IraLink.link
             val result = try {
                 if (item.viaLink && link != null && link.connected) link.confirm(item.confirmation.id, approve)
-                else client.confirm(settings.url, settings.token, item.confirmation.id, approve, settings.deviceId)
+                else client.confirm(lastUrl, settings.token, item.confirmation.id, approve, settings.deviceId)
             } catch (_: BrainException) { ServerFrame.ConfirmResult(item.confirmation.id, "failed", "I couldn't reach IRA to send your answer.") }
             val text = when (result.status) {
                 "done" -> result.message.ifBlank { "Done." }
@@ -156,8 +160,22 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 val registry = CapabilityRegistry(context, settings.allowedPackages)
                 val link = IraLink.link
                 val viaLink = !test && link != null && link.connected
-                val response = if (viaLink) link!!.request(message)
-                    else client.request(settings.url, settings.token, message, settings.deviceId, registry.capabilities)
+                val response = if (viaLink) link!!.request(message).also { lastUrl = link.activeUrl ?: settings.url } else {
+                    // One request per connection: try the main brain, then the standby.
+                    var failure: BrainException? = null
+                    var answer: BrainResponse? = null
+                    for (candidate in settings.urls) {
+                        try {
+                            answer = client.request(candidate, settings.token, message, settings.deviceId, registry.capabilities)
+                            lastUrl = candidate
+                            break
+                        } catch (e: BrainException) {
+                            if (e.kind == BrainException.Kind.AUTH) throw e
+                            failure = e
+                        }
+                    }
+                    answer ?: throw (failure ?: BrainException(BrainException.Kind.UNREACHABLE, "IRA is unreachable"))
+                }
                 state = LinkState.CONNECTED
                 statusMessage = "Connected"
                 val reply = response.reply ?: response.error?.let { "IRA error: $it" } ?: "IRA sent an empty reply"
@@ -215,6 +233,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Pair with IRA", style = MaterialTheme.typography.headlineMedium)
                 OutlinedTextField(url, { url = it }, label = { Text("Brain URL (ws:// or wss://)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(standbyUrl, { standbyUrl = it }, label = { Text("Standby brain URL (optional, used when the main one is unreachable)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(token, { token = it }, label = { Text("Token") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(deviceName, { deviceName = it }, label = { Text("This phone's name (used by your other devices)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(allowText, { allowText = it }, label = { Text("Allowed app package names (comma separated)") }, modifier = Modifier.fillMaxWidth())

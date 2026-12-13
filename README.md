@@ -34,6 +34,8 @@ Install and connect Tailscale on the phone. When IRA-OS runs on an always-on ser
 wss://ira-brain.your-tailnet.ts.net/v1/device
 ```
 
+With the free old-phone setup (IRA-OS `deploy/STANDBY.md`), put the old phone's address in **Brain URL** and your laptop's in **Standby brain URL**, for example `ws://your-laptop.your-tailnet.ts.net:8765/v1/device`. The app uses the standby while the main brain is unreachable and moves back within about 5 minutes of it returning.
+
 If the brain still runs on your laptop instead, use the laptop's MagicDNS name and port, for example `ws://my-laptop.your-tailnet.ts.net:8765/v1/device`.
 
 Use `wss://` for remote connections. The app accepts cleartext `ws://` only for localhost/127.0.0.1, the emulator host `10.0.2.2`, and `*.ts.net`; TLS protects the bearer token and conversation in transit on other networks.
