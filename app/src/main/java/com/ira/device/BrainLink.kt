@@ -35,15 +35,23 @@ class BrainLink(
     private val requestTimeoutMs: Long = 30_000,
     private val maxBackoffMs: Long = 30_000,
     private val authBackoffMs: Long = 60_000,
+    private val mainCheckMs: Long = 300_000,
 ) {
     enum class State { OFFLINE, CONNECTING, CONNECTED, AUTH_FAILED }
 
-    data class Config(val url: String, val token: String, val deviceId: String, val name: String,
-                      val capabilities: () -> List<CapabilitySpec>)
+    /** [urls] lists the main brain first, then standby brains used while it is unreachable. */
+    data class Config(val urls: List<String>, val token: String, val deviceId: String, val name: String,
+                      val capabilities: () -> List<CapabilitySpec>) {
+        constructor(url: String, token: String, deviceId: String, name: String, capabilities: () -> List<CapabilitySpec>) :
+            this(listOf(url), token, deviceId, name, capabilities)
+        init { require(urls.isNotEmpty()) { "At least one brain URL is needed" } }
+    }
 
     private val _state = MutableStateFlow(State.OFFLINE)
     val state: StateFlow<State> = _state
     @Volatile var otherDevices: List<String> = emptyList(); private set
+    /** The brain this phone is connected to right now, or null. */
+    @Volatile var activeUrl: String? = null; private set
 
     @Volatile private var socket: WebSocket? = null
     @Volatile private var config: Config? = null
@@ -107,11 +115,16 @@ class BrainLink(
 
     private suspend fun run(config: Config) {
         var backoff = 1_000L
+        var index = 0
         while (scope.isActive) {
             _state.value = State.CONNECTING
             val closed = CompletableDeferred<Int?>()
             var welcomed = false
-            val request = Request.Builder().url(config.url).header("Authorization", "Bearer ${config.token}").build()
+            val url = config.urls[index]
+            val onStandby = index > 0
+            var mainCheck: Job? = null
+            var backToMain = false
+            val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.token}").build()
             val ws = http.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     webSocket.send(Protocol.hello(config.deviceId, config.name, config.capabilities()))
@@ -122,7 +135,19 @@ class BrainLink(
                             welcomed = true
                             otherDevices = frame.devices.filter { it != frame.deviceId }
                             socket = webSocket
+                            activeUrl = url
                             _state.value = State.CONNECTED
+                            if (onStandby) mainCheck = scope.launch {
+                                // While on a standby, look for the main brain and move back when it answers.
+                                while (true) {
+                                    delay(mainCheckMs)
+                                    if (pending.isEmpty() && mainIsUp(config.urls[0])) {
+                                        backToMain = true
+                                        webSocket.close(1000, "main brain is back")
+                                        break
+                                    }
+                                }
+                            }
                         }
                         is ServerFrame.Reply -> pending[frame.id]?.complete(frame)
                         is ServerFrame.ConfirmResult -> pending[frame.id]?.complete(frame)
@@ -140,10 +165,18 @@ class BrainLink(
             })
             val code = try { closed.await() } finally {
                 withContext(NonCancellable) {
+                    mainCheck?.cancel()
                     ws.cancel()
                     socket = null
+                    activeUrl = null
                     failPending("Connection to IRA was lost")
                 }
+            }
+            if (backToMain) { index = 0; continue }
+            if (code != 1008 && code != 401 && code != 403) {
+                // Try the next brain straight away; wait only after every address failed.
+                index = (index + 1) % config.urls.size
+                if (index != 0) continue
             }
             if (code == 1008 || code == 401 || code == 403) {
                 _state.value = State.AUTH_FAILED
@@ -155,6 +188,14 @@ class BrainLink(
             delay(backoff)
             if (_state.value != State.AUTH_FAILED) backoff = minOf(backoff * 2, maxBackoffMs)
         }
+    }
+
+    private suspend fun mainIsUp(url: String): Boolean = withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val health = url.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://").removeSuffix("/v1/device") + "/health"
+        runCatching {
+            http.newBuilder().callTimeout(3, TimeUnit.SECONDS).build()
+                .newCall(Request.Builder().url(health).build()).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
     }
 
     private suspend fun runAction(ws: WebSocket, remote: RemoteAction) {

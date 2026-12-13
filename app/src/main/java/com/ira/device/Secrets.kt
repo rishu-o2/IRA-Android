@@ -12,6 +12,10 @@ class DeviceSettings(context: Context) {
         EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
     )
     var url: String get() = prefs.getString("url", "") ?: ""; set(value) = prefs.edit().putString("url", value.trim()).apply()
+    /** Optional standby brain, used while the main one is unreachable. */
+    var standbyUrl: String get() = prefs.getString("standby_url", "") ?: ""; set(value) = prefs.edit().putString("standby_url", value.trim()).apply()
+    /** Main brain first, then the standby if set. */
+    val urls: List<String> get() = listOf(url, standbyUrl).filter(String::isNotBlank).distinct()
     var token: String get() = prefs.getString("token", "") ?: ""; set(value) = prefs.edit().putString("token", value).apply()
     var allowedPackages: Set<String>
         get() = prefs.getStringSet("allowed_packages", emptySet()) ?: emptySet()
