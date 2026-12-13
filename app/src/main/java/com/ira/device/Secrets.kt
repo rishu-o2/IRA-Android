@@ -17,4 +17,13 @@ class DeviceSettings(context: Context) {
         get() = prefs.getStringSet("allowed_packages", emptySet()) ?: emptySet()
         set(value) = prefs.edit().putStringSet("allowed_packages", value).apply()
     val deviceId: String get() = prefs.getString("device_id", null) ?: "android-${java.util.UUID.randomUUID().toString().take(8)}".also { prefs.edit().putString("device_id", it).apply() }
+    /** The name other devices and the assistant use for this phone. */
+    var deviceName: String
+        get() = prefs.getString("device_name", null)?.takeIf(String::isNotBlank) ?: "Phone"
+        set(value) = prefs.edit().putString("device_name", value.trim().take(80)).apply()
+    /** Stay connected in the background so other devices can control this phone. */
+    var stayConnected: Boolean
+        get() = prefs.getBoolean("stay_connected", true)
+        set(value) = prefs.edit().putBoolean("stay_connected", value).apply()
+    val isPaired: Boolean get() = url.isNotBlank() && token.isNotBlank()
 }

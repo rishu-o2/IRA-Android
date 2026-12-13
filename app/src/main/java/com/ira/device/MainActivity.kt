@@ -39,8 +39,11 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
             else SpeechRecognizer.createSpeechRecognizer(this)
         }
-        setContent { IraApp(this, recognizer, { tts?.stop() }, { text -> tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ira-reply") }) }
+        LinkService.start(this)
+        setContent { IraApp(recognizer, { tts?.stop() }, { text -> tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ira-reply") }) }
     }
+    override fun onResume() { super.onResume(); IraLink.appVisible = true }
+    override fun onPause() { IraLink.appVisible = false; super.onPause() }
     override fun onInit(status: Int) { if (status == TextToSpeech.SUCCESS) tts?.language = Locale.getDefault() }
     override fun onDestroy() { recognizer?.destroy(); tts?.shutdown(); super.onDestroy() }
 }
@@ -48,18 +51,31 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 private data class Line(val who: String, val text: String)
 private enum class LinkState { CONNECTED, CONNECTING, OFFLINE, AUTH_FAILED }
 
+/** A confirmation plus how to answer it: over the open connection or by HTTP. */
+private data class PendingConfirmation(val confirmation: Confirmation, val viaLink: Boolean)
+
+private fun confirmationPhrase(action: DeviceAction): String = when (action.capability) {
+    "set_volume" -> "Do you want me to set the media volume to ${action.args.optInt("level")} percent?"
+    "flashlight" -> "Do you want me to turn the flashlight ${if (action.args.optBoolean("on")) "on" else "off"}?"
+    "open_app" -> "Do you want me to open ${action.args.optString("package_name")}?"
+    else -> "Do you want me to ${action.capability.replace('_', ' ')}?"
+}
+
 @Composable
-private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak: (String) -> Unit) {
+private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak: (String) -> Unit) {
     val context = LocalContext.current
     val settings = remember { DeviceSettings(context) }
     val client = remember { BrainClient() }
     var url by remember { mutableStateOf(settings.url) }
     var token by remember { mutableStateOf(settings.token) }
+    var deviceName by remember { mutableStateOf(settings.deviceName) }
+    var stayConnected by remember { mutableStateOf(settings.stayConnected) }
     var allowText by remember { mutableStateOf(settings.allowedPackages.joinToString(", ")) }
-    var paired by remember { mutableStateOf(settings.url.isNotBlank() && settings.token.isNotBlank()) }
+    var paired by remember { mutableStateOf(settings.isPaired) }
     var showSettings by remember { mutableStateOf(!paired) }
     var state by remember { mutableStateOf(LinkState.OFFLINE) }
     var statusMessage by remember { mutableStateOf("Offline") }
+    val linkState by IraLink.state.collectAsState()
     var input by remember { mutableStateOf("") }
     var transcript by remember { mutableStateOf(listOf<Line>()) }
     var listening by remember { mutableStateOf(false) }
@@ -69,8 +85,21 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
     var pendingCameraAction by remember { mutableStateOf<DeviceAction?>(null) }
     var cameraDialog by remember { mutableStateOf(false) }
     var permissionDialog by remember { mutableStateOf(false) }
+    var confirmations by remember { mutableStateOf(listOf<PendingConfirmation>()) }
     val scope = rememberCoroutineScope()
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     fun addLine(who: String, text: String) { transcript = transcript + Line(who, text) }
+    // While the background connection is in use, its state is what the chip shows.
+    val shownStatus = if (stayConnected && paired && IraLink.link != null) when (linkState) {
+        BrainLink.State.CONNECTED -> "Connected"
+        BrainLink.State.CONNECTING -> "Connecting"
+        BrainLink.State.AUTH_FAILED -> "Auth failed"
+        BrainLink.State.OFFLINE -> "Offline"
+    } else statusMessage
+    fun runLocal(action: DeviceAction) {
+        try { val result = CapabilityRegistry(context, settings.allowedPackages).execute(action, settings.deviceId); addLine("IRA", result); speak(result) }
+        catch (_: Exception) { addLine("IRA", "I couldn't complete that action."); speak("I couldn't complete that action.") }
+    }
     fun savePairing(continueToMain: Boolean = true) {
         if (url.isBlank() || token.isBlank()) {
             statusMessage = "Enter a brain URL and token to pair."
@@ -87,10 +116,34 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
         }
         settings.url = url
         settings.token = token
+        settings.deviceName = deviceName
+        settings.stayConnected = stayConnected
         settings.allowedPackages = allowText.split(",").map(String::trim).filter(String::isNotBlank).toSet()
-        paired = url.isNotBlank() && token.isNotBlank()
+        paired = settings.isPaired
         showSettings = !continueToMain
         state = LinkState.OFFLINE
+        if (stayConnected && android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        LinkService.start(context)
+    }
+    fun answer(item: PendingConfirmation, approve: Boolean) {
+        confirmations = confirmations.drop(1)
+        scope.launch {
+            val link = IraLink.link
+            val result = try {
+                if (item.viaLink && link != null && link.connected) link.confirm(item.confirmation.id, approve)
+                else client.confirm(settings.url, settings.token, item.confirmation.id, approve, settings.deviceId)
+            } catch (_: BrainException) { ServerFrame.ConfirmResult(item.confirmation.id, "failed", "I couldn't reach IRA to send your answer.") }
+            val text = when (result.status) {
+                "done" -> result.message.ifBlank { "Done." }
+                "cancelled" -> "Okay, I won't do that."
+                "expired" -> "That request expired."
+                else -> result.message.ifBlank { "That didn't work." }
+            }
+            addLine("IRA", text)
+            speak(text)
+        }
     }
     fun sendRequest(message: String, test: Boolean = false) {
         if (!paired) { showSettings = true; return }
@@ -101,13 +154,17 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
         scope.launch {
             try {
                 val registry = CapabilityRegistry(context, settings.allowedPackages)
-                val response = client.request(settings.url, settings.token, message, settings.deviceId, registry.capabilities)
+                val link = IraLink.link
+                val viaLink = !test && link != null && link.connected
+                val response = if (viaLink) link!!.request(message)
+                    else client.request(settings.url, settings.token, message, settings.deviceId, registry.capabilities)
                 state = LinkState.CONNECTED
                 statusMessage = "Connected"
                 val reply = response.reply ?: response.error?.let { "IRA error: $it" } ?: "IRA sent an empty reply"
                 if (!test) addLine("IRA", reply)
                 speak(if (test) "Connected to IRA" else reply)
-                if (test) statusMessage = "Connected"
+                if (test) return@launch
+                confirmations = confirmations + response.confirmations.map { PendingConfirmation(it, viaLink) }
                 Protocol.actionsForDevice(response.actions, settings.deviceId).forEach { action ->
                     if (action.capability !in registry.capabilities) {
                         addLine("IRA", "I refused an unsupported action.")
@@ -122,20 +179,12 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
                     }
                     if (CapabilityPolicy.requiresConfirmation(action)) {
                         pending = action
-                        pendingPhrase = when (action.capability) {
-                            "set_volume" -> "Do you want me to set the media volume to ${action.args.getInt("level")} percent?"
-                            "flashlight" -> "Do you want me to turn the flashlight ${if (action.args.getBoolean("on")) "on" else "off"}?"
-                            "open_app" -> "Do you want me to open ${action.args.getString("package_name")}?"
-                            else -> "Do you want me to ${action.capability.replace('_', ' ')}?"
-                        }
+                        pendingPhrase = confirmationPhrase(action)
                         speak(pendingPhrase)
                     } else if (action.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
                         pendingCameraAction = action
                         cameraDialog = true
-                    } else {
-                        try { val result = registry.execute(action, settings.deviceId); addLine("IRA", result); speak(result) }
-                        catch (_: Exception) { addLine("IRA", "I couldn't run ${action.capability} with those arguments."); speak("I couldn't run that action because its arguments or required permission were invalid.") }
-                    }
+                    } else runLocal(action)
                 }
             } catch (e: BrainException) {
                 val messageText = when (e.kind) {
@@ -157,10 +206,8 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val action = pendingCameraAction
         pendingCameraAction = null
-        if (granted && action != null) {
-            try { val result = CapabilityRegistry(context, settings.allowedPackages).execute(action, settings.deviceId); addLine("IRA", result); speak(result) }
-            catch (_: Exception) { addLine("IRA", "I couldn't complete that action."); speak("I couldn't complete that action.") }
-        } else if (!granted) { addLine("IRA", "Camera permission is needed to control the flashlight."); speak("Camera permission is needed to control the flashlight.") }
+        if (granted && action != null) runLocal(action)
+        else if (!granted) { addLine("IRA", "Camera permission is needed to control the flashlight."); speak("Camera permission is needed to control the flashlight.") }
     }
 
     MaterialTheme {
@@ -169,7 +216,12 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
                 Text("Pair with IRA", style = MaterialTheme.typography.headlineMedium)
                 OutlinedTextField(url, { url = it }, label = { Text("Brain URL (ws:// or wss://)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(token, { token = it }, label = { Text("Token") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(deviceName, { deviceName = it }, label = { Text("This phone's name (used by your other devices)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(allowText, { allowText = it }, label = { Text("Allowed app package names (comma separated)") }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Switch(checked = stayConnected, onCheckedChange = { stayConnected = it })
+                    Text("Stay connected so my other devices can control this phone")
+                }
                 Button(onClick = { savePairing(false); sendRequest("ping", true) }) { Text("Test connection") }
                 Button(onClick = { savePairing() }) { Text("Save and continue") }
                 Text(statusMessage)
@@ -177,7 +229,7 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
         } else {
             Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    AssistChip(onClick = {}, label = { Text(statusMessage) })
+                    AssistChip(onClick = {}, label = { Text(shownStatus) })
                     TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
@@ -207,28 +259,38 @@ private fun IraApp(activity: ComponentActivity, recognizer: SpeechRecognizer?, s
                 }
             }
         }
-        pending?.let { action ->
+        val local = pending
+        if (local != null) {
             AlertDialog(onDismissRequest = { pending = null }, title = { Text("Confirm action") }, text = { Text(pendingPhrase) },
-                confirmButton = { TextButton(onClick = {
-                    pending = null
-                    if (action.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                        pendingCameraAction = action
-                        cameraDialog = true
-                    } else {
-                        try { val result = CapabilityRegistry(context, settings.allowedPackages).execute(action, settings.deviceId); addLine("IRA", result); speak(result) }
-                        catch (_: Exception) { addLine("IRA", "I couldn't complete that action."); speak("I couldn't complete that action.") }
-                    }
-                }) { Text("Yes") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pending = null
+                        if (local.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            pendingCameraAction = local
+                            cameraDialog = true
+                        } else runLocal(local)
+                    }) { Text("Yes") }
+                },
                 dismissButton = { TextButton(onClick = { pending = null; speak("Okay, I won't do that.") }) { Text("No") } })
+        } else confirmations.firstOrNull()?.let { item ->
+            // A risky action on another device: only an explicit Yes approves it.
+            LaunchedEffect(item.confirmation.id) { speak(item.confirmation.question) }
+            AlertDialog(onDismissRequest = { answer(item, false) }, title = { Text("Confirm action") }, text = { Text(item.confirmation.question) },
+                confirmButton = { TextButton(onClick = { answer(item, true) }) { Text("Yes") } },
+                dismissButton = { TextButton(onClick = { answer(item, false) }) { Text("No") } })
         }
-        if (permissionDialog) AlertDialog(onDismissRequest = { permissionDialog = false }, title = { Text("Microphone access") },
-            text = { Text("IRA uses the microphone only while you hold the talk button. Your speech is transcribed on this phone and only the resulting text is sent to your configured brain.") },
-            confirmButton = { TextButton(onClick = { permissionDialog = false; audioPermission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Continue") } },
-            dismissButton = { TextButton(onClick = { permissionDialog = false; speechError = "Microphone permission was not requested." }) { Text("Cancel") } })
-        if (cameraDialog) AlertDialog(onDismissRequest = { cameraDialog = false; pendingCameraAction = null }, title = { Text("Flashlight access") },
-            text = { Text("Android requires camera permission to switch the phone's torch on or off. IRA does not capture or store camera images.") },
-            confirmButton = { TextButton(onClick = { cameraDialog = false; cameraPermission.launch(Manifest.permission.CAMERA) }) { Text("Continue") } },
-            dismissButton = { TextButton(onClick = { cameraDialog = false; pendingCameraAction = null }) { Text("Cancel") } })
+        if (permissionDialog) {
+            AlertDialog(onDismissRequest = { permissionDialog = false }, title = { Text("Microphone access") },
+                text = { Text("IRA uses the microphone only while you hold the talk button. Your speech is transcribed on this phone and only the resulting text is sent to your configured brain.") },
+                confirmButton = { TextButton(onClick = { permissionDialog = false; audioPermission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Continue") } },
+                dismissButton = { TextButton(onClick = { permissionDialog = false; speechError = "Microphone permission was not requested." }) { Text("Cancel") } })
+        }
+        if (cameraDialog) {
+            AlertDialog(onDismissRequest = { cameraDialog = false; pendingCameraAction = null }, title = { Text("Flashlight access") },
+                text = { Text("Android requires camera permission to switch the phone's torch on or off. IRA does not capture or store camera images.") },
+                confirmButton = { TextButton(onClick = { cameraDialog = false; cameraPermission.launch(Manifest.permission.CAMERA) }) { Text("Continue") } },
+                dismissButton = { TextButton(onClick = { cameraDialog = false; pendingCameraAction = null }) { Text("Cancel") } })
+        }
     }
 }
 

@@ -4,8 +4,13 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -29,7 +34,7 @@ class BrainClient(private val http: OkHttpClient = OkHttpClient.Builder().pingIn
         }
         if (waitMs > 0) kotlinx.coroutines.delay(waitMs)
         try {
-            withTimeout(30_000) {
+            val response = withTimeout(30_000) {
                 val req = Request.Builder().url(url).header("Authorization", "Bearer $token").build()
                 suspendCancellableCoroutine { continuation ->
                     var finished = false
@@ -70,6 +75,7 @@ class BrainClient(private val http: OkHttpClient = OkHttpClient.Builder().pingIn
                 }
             }
             synchronized(this) { failures = 0 }
+            response
         } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
             synchronized(this) { failures = (failures + 1).coerceAtMost(6); lastFailureAt = System.currentTimeMillis() }
             throw BrainException(BrainException.Kind.TIMEOUT, "IRA timed out")
@@ -81,4 +87,22 @@ class BrainClient(private val http: OkHttpClient = OkHttpClient.Builder().pingIn
             throw BrainException(BrainException.Kind.UNREACHABLE, "IRA is unreachable")
         }
     }
+
+    /** Answer a confirmation over HTTP, for replies that came over a one-off connection. */
+    suspend fun confirm(url: String, token: String, id: String, approve: Boolean, deviceId: String): ServerFrame.ConfirmResult =
+        withContext(Dispatchers.IO) {
+            val endpoint = url.replaceFirst("wss://", "https://").replaceFirst("ws://", "http://").removeSuffix("/v1/device") + "/v1/confirm"
+            val body = JSONObject().put("id", id).put("approve", approve).put("device_id", deviceId).toString()
+                .toRequestBody("application/json".toMediaType())
+            val request = Request.Builder().url(endpoint).header("Authorization", "Bearer $token").post(body).build()
+            try {
+                http.newCall(request).execute().use { response ->
+                    if (response.code == 401) throw BrainException(BrainException.Kind.AUTH, "Token rejected; please re-pair")
+                    val obj = JSONObject(response.body?.string() ?: "{}")
+                    ServerFrame.ConfirmResult(id, obj.optString("status", "failed"), obj.optString("message"))
+                }
+            } catch (e: BrainException) { throw e } catch (_: Exception) {
+                throw BrainException(BrainException.Kind.UNREACHABLE, "IRA is unreachable")
+            }
+        }
 }
