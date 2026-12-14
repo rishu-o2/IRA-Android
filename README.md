@@ -4,6 +4,27 @@ A single-module Kotlin and Jetpack Compose Android client for IRA-OS. The phone 
 
 By default the phone stays connected to IRA-OS in the background (a foreground service with a small ongoing notification), so your other devices can control it: say "turn on the phone's flashlight" or "what's my phone battery?" to the laptop. It reconnects on its own, including after the phone restarts. Turn off **Stay connected** in Settings to connect only while sending a request; other devices then cannot reach the phone.
 
+## IRA Brain app (`brain/`)
+
+This repository also builds a second app, **IRA Brain** (`com.ira.brain`). It runs the IRA-OS brain itself on an old phone, using Python 3.13 bundled through [Chaquopy](https://chaquo.com/chaquopy/), so no Termux or server is needed. The app:
+- runs the brain as a foreground service, listening only on the phone's Tailscale address;
+- starts again after a reboot;
+- keeps the admin token and Gemini key in encrypted storage;
+- can pair and revoke devices, and import and export memory.
+
+See IRA-OS `deploy/STANDBY.md` for how it fits with the laptop's standby brain.
+
+**Limits:** it needs a 64-bit phone (Android 9 or newer). Python packages that are compiled code can't be bundled, so the app uses pydantic 1 with FastAPI 0.115 and wsproto (IRA-OS `requirements-android.txt`).
+
+**Building it** needs two settings in `local.properties` (or `-PiraOsDir=...` for the first):
+
+```properties
+ira.os.dir=E\:/IRA/IRA-OS
+chaquopy.buildPython=C\:/path/to/python3.13/python.exe
+```
+
+Then `gradlew.bat :brain:assembleDebug` writes `brain/build/outputs/apk/debug/brain-debug.apk`. CI also uploads it as the **ira-brain-debug-apk** artifact. `:brain:connectedDebugAndroidTest` runs the brain inside the app on a device or emulator: it pairs a device, then checks `/health`, a chat request and a WebSocket session. CI runs it on an Android 14 emulator.
+
 ## Build and test
 
 Requirements: JDK 17 or newer (Android Studio's bundled JDK works; point `JAVA_HOME` at it, for example `E:\Android Studio\jbr`), Android SDK Platform 35, and Android Build Tools. Then run:
