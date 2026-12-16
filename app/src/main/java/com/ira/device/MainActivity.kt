@@ -40,7 +40,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             else SpeechRecognizer.createSpeechRecognizer(this)
         }
         LinkService.start(this)
-        setContent { IraApp(recognizer, { tts?.stop() }, { text -> tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ira-reply") }) }
+        // IRA's own voice (made by the brain), or the phone's when that isn't available.
+        setContent { IraApp(recognizer, { Speaker.stop() }, { text -> Speaker.stop(); Speaker.say(this, text) }) }
     }
     override fun onResume() { super.onResume(); IraLink.appVisible = true }
     override fun onPause() { IraLink.appVisible = false; super.onPause() }

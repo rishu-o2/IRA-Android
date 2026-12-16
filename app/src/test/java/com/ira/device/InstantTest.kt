@@ -98,3 +98,12 @@ class InstantTest {
         return pair.first to keys.joinToString(",", "{", "}") { k -> "\"$k\":" + JSONObject.wrap(obj.get(k)).let { if (it is String) "\"$it\"" else it.toString() } }
     }
 }
+
+class SpeakerUrlTest {
+    @Test fun theSpeechAddressComesFromTheBrainAddress() {
+        assertEquals("http://10.0.2.2:8765/v1/speak", Speaker.speakUrl("ws://10.0.2.2:8765/v1/device"))
+        assertEquals("https://ira-brain.tail1234.ts.net/v1/speak", Speaker.speakUrl("wss://ira-brain.tail1234.ts.net/v1/device"))
+        assertNull(Speaker.speakUrl("ftp://example.com/v1/device"))
+        assertNull(Speaker.speakUrl("not a url"))
+    }
+}
