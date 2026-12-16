@@ -37,6 +37,8 @@ class WakeListener(private val context: Context) {
         fun onCommand(text: String)
         /** "IRA" alone, nothing after it. */
         fun onWakeOnly()
+        /** It sounded like "IRA" for a moment, but it wasn't. */
+        fun onAsleep() {}
         /** The microphone level, 0 to 1. */
         fun onLevel(level: Float)
         /** Getting ready (unpacking the model the first time) or a problem. */
@@ -83,46 +85,55 @@ class WakeListener(private val context: Context) {
             main.post { events.onStatus("") }
             Log.d(TAG, "listening for IRA")
             val buffer = ByteArray(3200)  // 0.1 s
-            var samples = 0L
             var lastLevelAt = 0L
             var peak = 0f
-            wakeEnd = -1.0; awakeAt = 0L; usedUntil = 0.0
+            val wakeWords = mutableListOf<Word>()   // this sentence, as the "IRA"-only recognizer heard it
+            val fullWords = mutableListOf<Word>()   // this sentence, as the full recognizer heard it
+            var hinted = false                       // "IRA" may be coming: the core turns green
+            var sentenceStartedAt = 0L
+            var followAtStart = false
+            var lastPartial = ""
+            var partialChangedAt = 0L
             while (running) {
                 val n = record.read(buffer, 0, buffer.size)
                 if (n <= 0) continue
-                samples += n / 2
                 val now = System.currentTimeMillis()
                 val l = level(buffer, n)
                 if (l > peak) peak = l
                 if (now - lastLevelAt > 70) { lastLevelAt = now; main.post { events.onLevel(l) } }
 
-                // 1. the wake recognizer: did "IRA" just come?
-                val wakeFinal = wake.acceptWaveForm(buffer, n)
-                val wakeJson = JSONObject(if (wakeFinal) wake.result else wake.partialResult)
-                if (wakeFinal) {
-                    val words = wakeJson.optJSONArray("result")
-                    if (words != null) for (i in 0 until words.length()) {
-                        val w = words.getJSONObject(i)
-                        if (w.optString("word") == "ira" && w.optDouble("start") >= usedUntil) wakeEnd = w.optDouble("end")
-                    }
-                } else if (wakeEnd < 0 && wakeJson.optString("partial").split(" ").contains("ira")) {
-                    wakeEnd = samples / rate.toDouble() - 0.8  // refined when the final result comes
+                if (wake.acceptWaveForm(buffer, n)) wakeWords += parse(JSONObject(wake.result))
+                else if (!hinted && JSONObject(wake.partialResult).optString("partial").split(" ").contains("ira")) {
+                    hinted = true; main.post { events.onAwake() }
                 }
-                if (wakeEnd >= 0 && awakeAt == 0L) { awakeAt = now; Log.d(TAG, "heard IRA"); main.post { events.onAwake() } }
-
-                // 2. the full recognizer: a sentence ended?
-                if (full.acceptWaveForm(buffer, n)) {
-                    val (text, _) = words(JSONObject(full.result), if (wakeEnd >= 0) wakeEnd - 0.05 else 0.0)
-                    val following = followUp()
-                    Log.d(TAG, "sentence: \"$text\" awake=${wakeEnd >= 0} followUp=$following peak=${"%.2f".format(peak)} wake=${wakeJson}")
-                    peak = 0f
-                    when {
-                        wakeEnd >= 0 && text.isNotEmpty() -> { reset(samples / rate.toDouble()); main.post { events.onCommand(text) } }
-                        wakeEnd < 0 && following && text.isNotEmpty() -> main.post { events.onCommand(text) }
+                // A sentence ends at a pause, or (with background noise, which hides pauses) once its
+                // words stop changing for a second; then both recognizers are read out together.
+                var ended = full.acceptWaveForm(buffer, n)
+                if (ended) fullWords += parse(JSONObject(full.result))
+                else {
+                    val partial = JSONObject(full.partialResult).optString("partial")
+                    if (partial.isNotEmpty() && sentenceStartedAt == 0L) { sentenceStartedAt = now; followAtStart = followUp() }
+                    if (partial != lastPartial) { lastPartial = partial; partialChangedAt = now }
+                    if (partial.isNotEmpty() && (now - partialChangedAt > 1000 || now - sentenceStartedAt > 8000)) {
+                        fullWords += parse(JSONObject(full.finalResult)); ended = true
                     }
                 }
-                // "IRA" and then silence: answer "Yes?"
-                if (awakeAt != 0L && now - awakeAt > 4000) { reset(samples / rate.toDouble()); main.post { events.onWakeOnly() } }
+                if (!ended) continue
+                wakeWords += parse(JSONObject(wake.finalResult))
+                val command = decide(wakeWords, fullWords)
+                val text = fullWords.joinToString(" ") { it.word }
+                val following = followAtStart || followUp()
+                Log.d(TAG, "sentence: \"$text\" -> ${command?.let { "IRA: \"$it\"" } ?: "not for IRA"} followUp=$following peak=${"%.2f".format(peak)}")
+                when {
+                    command != null && command.isNotEmpty() -> main.post { events.onCommand(command) }
+                    command != null -> main.post { events.onWakeOnly() }
+                    // a follow-up needs a real sentence: two words or more, or yes / no / stop
+                    following && (text.split(" ").count { it.isNotBlank() } >= 2 || WakeWord.isYes(text) || WakeWord.isNo(text) || WakeWord.isStop(text)) ->
+                        main.post { events.onCommand(text) }
+                    hinted -> main.post { events.onAsleep() }
+                }
+                wakeWords.clear(); fullWords.clear(); hinted = false; peak = 0f
+                sentenceStartedAt = 0L; followAtStart = false; lastPartial = ""
             }
         } catch (e: Exception) {
             Log.e(TAG, "listening failed", e)
@@ -136,32 +147,41 @@ class WakeListener(private val context: Context) {
         }
     }
 
-    // The loop's wake state (used only by the listening thread).
-    private var wakeEnd = -1.0     // stream time (s) where the last "IRA" ended; -1 = not awake
-    private var awakeAt = 0L       // when "IRA" was heard (wall clock); 0 = not awake
-    private var usedUntil = 0.0    // audio before this (s) was already handled: its "IRA" can't wake again
-    private fun reset(streamTime: Double) { wakeEnd = -1.0; awakeAt = 0L; usedUntil = streamTime }
-
     companion object {
         private const val TAG = "IRA-wake"
         const val MODEL_NAME = "vosk-model-small-en-in-0.4"
         // Only "IRA" and its greetings; "[unk]" soaks up every other word.
         const val WAKE_GRAMMAR = """["ira", "hey ira", "okay ira", "hi ira", "[unk]"]"""
 
-        @Volatile private var model: Model? = null
+        /** One recognized word and when it was said (seconds from the start of listening). */
+        data class Word(val word: String, val start: Double, val end: Double)
 
-        /** The words of a Vosk result that start at or after [from] seconds, and where the result ends (-1 if empty). */
-        fun words(result: JSONObject, from: Double): Pair<String, Double> {
-            val list = result.optJSONArray("result") ?: return "" to -1.0
-            val kept = mutableListOf<String>()
-            var end = -1.0
-            for (i in 0 until list.length()) {
-                val w = list.getJSONObject(i)
-                end = w.optDouble("end", end)
-                if (w.optDouble("start") >= from && w.optString("word") !in setOf("ira", "hey", "okay", "[unk]")) kept += w.optString("word")
-            }
-            return kept.joinToString(" ") to end
+        private val GREETINGS = setOf("hey", "hi", "okay", "ok", "hello")
+        // What the full model writes for "IRA" itself (measured on Indian voices).
+        private val IRA_LIKE = setOf("ira", "sera", "either", "iraq", "iran", "era", "eera", "aira", "ayra", "hira", "i", "a",
+            "the", "are", "eye", "ra", "air", "her", "error", "iris", "hey", "hi", "okay", "ok")
+
+        fun parse(result: JSONObject): List<Word> {
+            val list = result.optJSONArray("result") ?: return emptyList()
+            return (0 until list.length()).map { i -> list.getJSONObject(i).let { Word(it.optString("word"), it.optDouble("start"), it.optDouble("end")) } }
         }
+
+        /**
+         * Whether a sentence was said to IRA: the command after "IRA" ("" for "IRA" alone), or null.
+         * Strict, so ordinary talk never wakes it (checked on 20 recordings, 20 right):
+         * "IRA" must start the sentence (a greeting may come first), and where the "IRA"-only
+         * recognizer heard it, the full recognizer must not have heard an ordinary word ("Rishu",
+         * "Hira", "era" in the middle of a sentence).
+         */
+        fun decide(wake: List<Word>, full: List<Word>): String? {
+            val ira = wake.firstOrNull { it.word == "ira" } ?: return null
+            if (full.any { it.end <= ira.start + 0.05 && it.word !in GREETINGS }) return null
+            if (full.any { it.start < ira.end - 0.05 && it.end > ira.start + 0.05 && it.word !in IRA_LIKE }) return null
+            return full.filter { it.start >= ira.end - 0.05 && !(it.word in IRA_LIKE && it.start < ira.end + 0.3) }
+                .joinToString(" ") { it.word }
+        }
+
+        @Volatile private var model: Model? = null
 
         /** The 0..1 loudness of 16-bit PCM audio, for the core's waveform. */
         fun level(pcm: ByteArray, length: Int): Float {

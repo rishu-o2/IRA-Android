@@ -21,11 +21,19 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Approximate location (about 1 km), only when the owner turns on "Share location". -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- Contacts: to find a number when the owner says a name ("send Sonia ..."); read only, on the phone. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Calls: IRA places a call itself after the owner says yes (otherwise it only opens the dialer). -->
+    <uses-permission android:name="android.permission.CALL_PHONE" />
     <!-- Setting alarms and timers in the phone's clock app (a normal permission, granted at install). -->
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- Staying connected so other devices can control this phone. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Hands-free "IRA" keeps listening as a microphone foreground service (with a notification). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- Optional, granted by the owner in Android settings: lets IRA open apps while in the background. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -48,6 +56,19 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps a connection to the owner's personal assistant server so the owner's other devices can control this phone." />
+        </service>
+        <service
+            android:name=".HandsFreeService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
+        <!-- Presses WhatsApp's Send for a message the owner just approved; the owner turns it on in Accessibility. -->
+        <service
+            android:name=".WhatsAppSender"
+            android:exported="true"
+            android:label="IRA (press Send in WhatsApp)"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/whatsapp_sender" />
         </service>
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter>

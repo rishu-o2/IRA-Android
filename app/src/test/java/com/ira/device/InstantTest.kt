@@ -71,7 +71,8 @@ class InstantTest {
         fun ok(capability: String, args: String) = CapabilityPolicy.validate(capability, JSONObject(args))
         fun bad(capability: String, args: String) { assertThrows(Exception::class.java) { ok(capability, args) } }
         ok("dial_number", """{"number":"+91 98765 43210"}""")
-        bad("dial_number", """{"number":"call mum"}""")
+        ok("dial_number", """{"number":"Mum"}""")  // a contact name: the phone looks it up
+        bad("dial_number", """{"number":"<mum>"}""")
         ok("compose_whatsapp", """{"number":"+919876543210","message":"On my way"}""")
         bad("compose_sms", """{"number":"12345","message":""}""")
         bad("set_alarm", """{"hour":25,"minute":0,"label":""}""")

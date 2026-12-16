@@ -33,6 +33,10 @@ class DeviceSettings(context: Context) {
     var shareLocation: Boolean
         get() = prefs.getBoolean("share_location", false)
         set(value) = prefs.edit().putBoolean("share_location", value).apply()
+    /** Keep listening for "IRA" after the app leaves the screen (a microphone foreground service). */
+    var listenInBackground: Boolean
+        get() = prefs.getBoolean("listen_in_background", false)
+        set(value) = prefs.edit().putBoolean("listen_in_background", value).apply()
     /** Listen for "IRA" while the app is on screen. */
     var handsFree: Boolean
         get() = prefs.getBoolean("hands_free", false)

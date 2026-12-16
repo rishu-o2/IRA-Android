@@ -90,7 +90,7 @@ class LinkService : Service() {
         val camera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         // Opening apps and the torch are safest on the main thread.
         return withContext(Dispatchers.Main) {
-            CapabilityRegistry(this@LinkService, settings.allowedPackages).executeRemote(remote, IraLink.appVisible, camera)
+            CapabilityRegistry(this@LinkService, settings.allowedPackages).executeRemote(remote, HandsFree.canOpenApps(this@LinkService), camera)
         }
     }
 
