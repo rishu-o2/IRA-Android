@@ -121,3 +121,24 @@ class IraCoreTest {
         assertEquals(CoreState.values().size, CoreState.values().map { CorePalette.of(it) }.toSet().size)
     }
 }
+
+class WakeWordTest {
+    @Test fun theWakeWordStartsACommand() {
+        assertEquals("open Instagram", WakeWord.command("IRA, open Instagram"))
+        assertEquals("what's the time", WakeWord.command("hey Ira what's the time"))
+        assertEquals("set a timer for 5 minutes", WakeWord.command("Okay Aira set a timer for 5 minutes"))
+        assertEquals("", WakeWord.command("IRA"))
+        assertEquals("", WakeWord.command("Hey Eira!"))
+    }
+
+    @Test fun otherSpeechIsIgnored() {
+        for (heard in listOf("what's the time", "the era of computers", "Ada Lovelace was first", "Irani chai please", "I rather not", ""))
+            assertNull(heard, WakeWord.command(heard))
+    }
+
+    @Test fun stopWordsCutIraOff() {
+        assertTrue(WakeWord.isStop("stop"))
+        assertTrue(WakeWord.isStop("bas"))
+        assertTrue(!WakeWord.isStop("stop the music on spotify"))
+    }
+}
