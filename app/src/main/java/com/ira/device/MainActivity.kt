@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -101,11 +102,11 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     // Hands-free: listen for "IRA" while the app is on screen, then for follow-ups without it.
     var handsFree by remember { mutableStateOf(settings.handsFree) }
     var onScreen by remember { mutableStateOf(true) }
-    var followUpUntil by remember { mutableLongStateOf(0L) }
-    var awake by remember { mutableStateOf(false) }          // "IRA" was just heard
-    var wakeStatus by remember { mutableStateOf("") }        // getting ready / a problem
-    val wakeListener = remember { WakeListener(context) }
-    val followUpEnds = remember { java.util.concurrent.atomic.AtomicLong(0L) }  // read by the listening thread
+    var listenInBackground by remember { mutableStateOf(settings.listenInBackground) }
+    // The "IRA" listener runs in HandsFreeService (so it can go on in the background); these mirror it.
+    val awake by HandsFree.awake.collectAsState()          // "IRA" was just heard
+    val wakeStatus by HandsFree.status.collectAsState()    // getting ready / a problem
+    val wakeLevel by HandsFree.level.collectAsState()
     var holding by remember { mutableStateOf(false) }
     val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -116,11 +117,6 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    // when IRA finishes speaking, the owner can answer without the wake word
-    LaunchedEffect(speaking) {
-        if (!speaking && handsFree) followUpUntil = System.currentTimeMillis() + WakeWord.FOLLOW_UP_MS
-    }
-    LaunchedEffect(followUpUntil) { followUpEnds.set(followUpUntil) }
     var pending by remember { mutableStateOf<DeviceAction?>(null) }
     var pendingPhrase by remember { mutableStateOf("") }
     var pendingCameraAction by remember { mutableStateOf<DeviceAction?>(null) }
@@ -273,24 +269,21 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     }
     fun submit(text: String) { if (text.isNotBlank()) { input = ""; sendRequest(text) } }
     val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-    // Hands-free listens only while IRA is idle on screen: never while it speaks (it would hear
-    // itself), thinks, shows a dialog, or Hold to talk is in use.
-    val quiet = handsFree && onScreen && !showSettings && !listening && !holding && !speaking && !thinking && pending == null &&
-        confirmations.isEmpty() && !permissionDialog && !cameraDialog && micGranted
-    DisposableEffect(quiet) {
-        if (quiet) wakeListener.start(object : WakeListener.Events {
-            override fun onAwake() { awake = true }
-            override fun onCommand(text: String) {
-                awake = false
-                followUpUntil = 0
-                if (WakeWord.isStop(text)) stopSpeech() else sendRequest(text)
-            }
-            override fun onWakeOnly() { awake = false; followUpUntil = System.currentTimeMillis() + WakeWord.FOLLOW_UP_MS; speak("Yes?") }
-            override fun onLevel(level: Float) { micLevel = level }
-            override fun onStatus(message: String) { wakeStatus = message }
-        }) { System.currentTimeMillis() < followUpEnds.get() }
-        onDispose { wakeListener.stop(); awake = false }
+    // Hands-free: while IRA is on screen the service hands what it heard to this screen, and pauses
+    // while Hold to talk, a dialog or the settings are in use (it pauses for speaking and thinking itself).
+    HandsFree.screenBlocks = showSettings || listening || holding || pending != null || confirmations.isNotEmpty() ||
+        permissionDialog || cameraDialog
+    LaunchedEffect(thinking) { HandsFree.busy = thinking }
+    DisposableEffect(onScreen) {
+        if (onScreen) HandsFree.screen = object : HandsFree.Screen {
+            override fun onAwake() {}
+            override fun onCommand(text: String) { if (WakeWord.isStop(text)) stopSpeech() else sendRequest(text) }
+            override fun onWakeOnly() { speak("Yes?") }
+        }
+        onDispose { HandsFree.screen = null }
     }
+    // Android lets a microphone service start only while IRA is on screen.
+    LaunchedEffect(handsFree, onScreen, micGranted) { if (handsFree && onScreen && micGranted) HandsFreeService.start(context) }
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; submit(heard) }, { message -> listening = false; speechError = message }, { micLevel = it })
         else speechError = "Microphone permission denied. Enable it in Android settings to use voice input."
@@ -303,7 +296,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     }
 
     val coreState = when {
-        listening || awake -> CoreState.LISTENING
+        listening || (awake && handsFree) -> CoreState.LISTENING
         speaking -> CoreState.SPEAKING
         thinking -> CoreState.THINKING
         state == LinkState.OFFLINE && linkState != BrainLink.State.CONNECTED -> CoreState.OFFLINE
@@ -313,7 +306,8 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         background = Color(0xFF02060A), surface = Color(0xFF02060A))) {
       Surface(Modifier.fillMaxSize(), color = Color(0xFF02060A)) {
         if (showSettings) {
-            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Pair with IRA", style = MaterialTheme.typography.headlineMedium)
                 OutlinedTextField(url, { url = it }, label = { Text("Brain URL (ws:// or wss://)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(standbyUrl, { standbyUrl = it }, label = { Text("Standby brain URL (optional, used when the main one is unreachable)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -331,6 +325,15 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                     })
                     Text("Share this phone's approximate location with IRA (for weather where you are and \"where am I?\")")
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Switch(checked = listenInBackground, onCheckedChange = { on -> listenInBackground = on; settings.listenInBackground = on })
+                    Text("Keep listening for \"IRA\" when the app is in the background (uses more battery; a notification shows while it listens)")
+                }
+                if (listenInBackground && !android.provider.Settings.canDrawOverlays(context))
+                    OutlinedButton(onClick = {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:${context.packageName}")))
+                    }) { Text("Let IRA open apps from the background (\"display over other apps\")") }
                 Button(onClick = { savePairing(false); sendRequest("ping", true) }) { Text("Test connection") }
                 Button(onClick = { savePairing() }) { Text("Save and continue") }
                 Text(statusMessage)
@@ -343,13 +346,13 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                         if (!handsFree && !micGranted) { permissionDialog = true; return@FilterChip }
                         handsFree = !handsFree
                         settings.handsFree = handsFree
-                        if (!handsFree) followUpUntil = 0
+                        if (!handsFree) { HandsFree.followUpEnds.set(0); HandsFreeService.stop(context) }
                         else speak("Say IRA when you need me.")
                     }, label = { Text(if (handsFree) "Say \"IRA\": on" else "Say \"IRA\": off") })
                     TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 }
                 // The JARVIS core; the conversation stays hidden, only IRA's last words show as a caption.
-                IraCore(coreState, micLevel, Modifier.weight(1f).fillMaxWidth())
+                IraCore(coreState, if (listening) micLevel else wakeLevel, Modifier.weight(1f).fillMaxWidth())
                 val caption = transcript.lastOrNull { it.who == "IRA" }?.text.orEmpty()
                 Text(when (coreState) { CoreState.LISTENING -> "Listening…"; CoreState.THINKING -> "Thinking…"; else -> caption },
                     Modifier.fillMaxWidth(), color = CorePalette.of(coreState), textAlign = TextAlign.Center, maxLines = 3,

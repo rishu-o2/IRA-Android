@@ -87,6 +87,7 @@ class WakeListener(private val context: Context) {
             var lastLevelAt = 0L
             var peak = 0f
             wakeEnd = -1.0; awakeAt = 0L; usedUntil = 0.0
+            sentenceStartedAt = 0L; followAtStart = false; lastPartial = ""; partialChangedAt = 0L
             while (running) {
                 val n = record.read(buffer, 0, buffer.size)
                 if (n <= 0) continue
@@ -110,19 +111,32 @@ class WakeListener(private val context: Context) {
                 }
                 if (wakeEnd >= 0 && awakeAt == 0L) { awakeAt = now; Log.d(TAG, "heard IRA"); main.post { events.onAwake() } }
 
-                // 2. the full recognizer: a sentence ended?
-                if (full.acceptWaveForm(buffer, n)) {
-                    val (text, _) = words(JSONObject(full.result), if (wakeEnd >= 0) wakeEnd - 0.05 else 0.0)
-                    val following = followUp()
-                    Log.d(TAG, "sentence: \"$text\" awake=${wakeEnd >= 0} followUp=$following peak=${"%.2f".format(peak)} wake=${wakeJson}")
+                // 2. the full recognizer: a sentence ended? With background noise it may never hear the
+                // silence that ends one, so after "IRA" the words count as finished once they stop
+                // changing for a second (getFinalResult ends the sentence there).
+                val ended = full.acceptWaveForm(buffer, n)
+                var result: JSONObject? = if (ended) JSONObject(full.result) else null
+                if (!ended) {
+                    val partial = JSONObject(full.partialResult).optString("partial")
+                    if (partial.isNotEmpty() && sentenceStartedAt == 0L) { sentenceStartedAt = now; followAtStart = followUp() }
+                    if (partial != lastPartial) { lastPartial = partial; partialChangedAt = now }
+                    val settled = partial.isNotEmpty() && now - partialChangedAt > 1000
+                    if (wakeEnd >= 0 && (settled || (partial.isNotEmpty() && now - awakeAt > 7000))) result = JSONObject(full.finalResult)
+                }
+                if (result != null) {
+                    val (text, _) = words(result, if (wakeEnd >= 0) wakeEnd - 0.05 else 0.0)
+                    // a follow-up counts if it started inside the window, even if it ends after it
+                    val following = followAtStart || followUp()
+                    Log.d(TAG, "sentence: \"$text\" awake=${wakeEnd >= 0} followUp=$following peak=${"%.2f".format(peak)}")
                     peak = 0f
+                    sentenceStartedAt = 0L; followAtStart = false; lastPartial = ""
                     when {
                         wakeEnd >= 0 && text.isNotEmpty() -> { reset(samples / rate.toDouble()); main.post { events.onCommand(text) } }
                         wakeEnd < 0 && following && text.isNotEmpty() -> main.post { events.onCommand(text) }
                     }
                 }
-                // "IRA" and then silence: answer "Yes?"
-                if (awakeAt != 0L && now - awakeAt > 4000) { reset(samples / rate.toDouble()); main.post { events.onWakeOnly() } }
+                // "IRA" and then nothing: answer "Yes?"
+                if (awakeAt != 0L && now - awakeAt > 4000 && lastPartial.isEmpty()) { reset(samples / rate.toDouble()); main.post { events.onWakeOnly() } }
             }
         } catch (e: Exception) {
             Log.e(TAG, "listening failed", e)
@@ -140,6 +154,10 @@ class WakeListener(private val context: Context) {
     private var wakeEnd = -1.0     // stream time (s) where the last "IRA" ended; -1 = not awake
     private var awakeAt = 0L       // when "IRA" was heard (wall clock); 0 = not awake
     private var usedUntil = 0.0    // audio before this (s) was already handled: its "IRA" can't wake again
+    private var sentenceStartedAt = 0L   // when the current sentence's first words came (wall clock)
+    private var followAtStart = false    // the follow-up window was open when it started
+    private var lastPartial = ""
+    private var partialChangedAt = 0L
     private fun reset(streamTime: Double) { wakeEnd = -1.0; awakeAt = 0L; usedUntil = streamTime }
 
     companion object {
