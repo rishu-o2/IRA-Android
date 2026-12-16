@@ -56,4 +56,14 @@ class SendTest {
     @Test fun everyDescriptionFitsWhatTheBrainKeeps() {
         for (spec in CapabilityPolicy.specs(CapabilityPolicy.names, setOf("com.example"))) assertTrue("${spec.name}: ${spec.description.length}", spec.description.length <= 200)
     }
+
+    @Test fun callsAreConfirmedFirst() {
+        val call = DeviceAction("phone", "call_contact", JSONObject("""{"to":"Jaan"}"""), false)
+        val wa = DeviceAction("phone", "whatsapp_call", JSONObject("""{"to":"Soniya"}"""), false)
+        assertTrue(CapabilityPolicy.requiresConfirmation(call) && CapabilityPolicy.requiresConfirmation(wa))
+        assertEquals("Call Jaan?", CapabilityPolicy.confirmationPhrase(call))
+        assertEquals("WhatsApp call Soniya?", CapabilityPolicy.confirmationPhrase(wa))
+        CapabilityPolicy.validate("call_contact", call.args)
+        assertThrows(Exception::class.java) { CapabilityPolicy.validate("call_contact", JSONObject("""{"to":"Jaan","video":true}""")) }
+    }
 }

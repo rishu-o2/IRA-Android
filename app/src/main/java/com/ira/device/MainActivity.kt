@@ -76,6 +76,8 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var deviceName by remember { mutableStateOf(settings.deviceName) }
     var stayConnected by remember { mutableStateOf(settings.stayConnected) }
     var canReadContacts by remember { mutableStateOf(Contacts.permitted(context)) }
+    var canCall by remember { mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED) }
+    val callPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> canCall = granted }
     val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> canReadContacts = granted }
     var shareLocation by remember { mutableStateOf(settings.shareLocation && PhoneLocation.permitted(context)) }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -195,6 +197,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     fun sendRequest(message: String, test: Boolean = false) {
         if (!paired) { showSettings = true; return }
         if (!test) addLine("You", message)
+        speechError = ""
         stopSpeech()
         state = LinkState.CONNECTING
         statusMessage = "Connecting"
@@ -238,9 +241,12 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 }
                 state = LinkState.CONNECTED
                 statusMessage = "Connected"
-                val reply = response.reply ?: response.error?.let { "IRA error: $it" } ?: "IRA sent an empty reply"
-                if (!test) addLine("IRA", reply)
-                speak(if (test) "Connected to IRA" else reply)
+                // No words but something to do (an action waiting for "yes" asks its own question): stay quiet.
+                val quietAction = response.reply.isNullOrBlank() && response.error == null &&
+                    (response.actions.isNotEmpty() || response.confirmations.isNotEmpty())
+                val reply = response.reply ?: response.error?.let { "IRA error: $it" } ?: if (quietAction) "" else "IRA sent an empty reply"
+                if (!test && reply.isNotBlank()) addLine("IRA", reply)
+                if (test || reply.isNotBlank()) speak(if (test) "Connected to IRA" else reply)
                 if (test) return@launch
                 confirmations = confirmations + response.confirmations.map { PendingConfirmation(it, viaLink) }
                 Protocol.actionsForDevice(response.actions, settings.deviceId).forEach { action ->
@@ -348,6 +354,10 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                     Switch(checked = listenInBackground, onCheckedChange = { on -> listenInBackground = on; settings.listenInBackground = on })
                     Text("Keep listening for \"IRA\" when the app is in the background (uses more battery; a notification shows while it listens)")
                 }
+                if (!canCall)
+                    OutlinedButton(onClick = { callPermission.launch(Manifest.permission.CALL_PHONE) }) {
+                        Text("Let IRA place calls by itself (after you say yes)")
+                    }
                 if (!canReadContacts)
                     OutlinedButton(onClick = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) }) {
                         Text("Let IRA find your contacts' numbers (for calls and messages by name)")

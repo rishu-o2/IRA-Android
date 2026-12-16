@@ -1,6 +1,9 @@
 package com.ira.device
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import android.content.Intent
 import android.net.Uri
 import android.provider.AlarmClock
@@ -14,11 +17,11 @@ fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
     val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "announce", "set_alarm", "set_timer",
-        "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "send_whatsapp", "navigate", "play_youtube", "play_spotify", "web_search")
+        "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
 
     /** Actions that open another app's screen. Android only allows that while IRA is on screen. */
     val opensScreen = setOf("open_app", "set_alarm", "set_timer", "open_app_named", "dial_number", "compose_sms",
-        "compose_whatsapp", "send_whatsapp", "navigate", "play_youtube", "play_spotify", "web_search")
+        "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
 
     // Descriptions reach the brain cut to 200 characters: keep them short.
     private const val WHO = "a number, or the contact's name as said (the phone looks it up), or 'me'. Never invent a number"
@@ -39,11 +42,15 @@ object CapabilityPolicy {
             "set_timer" -> CapabilitySpec(name, mapOf("seconds" to ArgSpec("int", 1, 86400), "label" to ArgSpec("string")), "Start a countdown timer on the phone")
             "open_app_named" -> CapabilitySpec(name, mapOf("name" to ArgSpec("string")), "Open any installed app on the phone by its name, e.g. Instagram")
             "dial_number" -> CapabilitySpec(name, mapOf("number" to ArgSpec("string")),
-                "Open the dialer ready to call; the owner taps call. number: $WHO")
+                "Only open the dialer with a number (if asked just to open it). number: $WHO")
             "compose_sms" -> CapabilitySpec(name, mapOf("number" to ArgSpec("string"), "message" to ArgSpec("string")),
                 "Write an SMS without sending (only if asked to write/draft). number: $WHO")
             "compose_whatsapp" -> CapabilitySpec(name, mapOf("number" to ArgSpec("string"), "message" to ArgSpec("string")),
                 "Write a WhatsApp message WITHOUT sending (only if asked to write/draft). number: $WHO")
+            "call_contact" -> CapabilitySpec(name, mapOf("to" to ArgSpec("string")),
+                "PLACE a phone call (owner says call someone). Phone confirms, then calls. to: $WHO")
+            "whatsapp_call" -> CapabilitySpec(name, mapOf("to" to ArgSpec("string")),
+                "Start a WhatsApp voice call (owner says call on WhatsApp). Phone confirms, then calls. to: $WHO")
             "send_whatsapp" -> CapabilitySpec(name, mapOf("to" to ArgSpec("string"), "message" to ArgSpec("string")),
                 "SEND a WhatsApp message (owner says send/message/tell). Phone confirms, then presses Send. to: $WHO")
             "navigate" -> CapabilitySpec(name, mapOf("destination" to ArgSpec("string")), "Start directions to a place in Google Maps")
@@ -58,9 +65,13 @@ object CapabilityPolicy {
         "set_volume" -> "Do you want me to set the media volume to ${action.args.optInt("level")} percent?"
         "flashlight" -> "Do you want me to turn the flashlight ${if (action.args.optBoolean("on")) "on" else "off"}?"
         "open_app" -> "Do you want me to open ${action.args.optString("package_name")}?"
+        "call_contact" -> "Call ${who(action.args.optString("to"))}?"
+        "whatsapp_call" -> "WhatsApp call ${who(action.args.optString("to"))}?"
         "send_whatsapp" -> "Send \"${action.args.optString("message")}\" to ${action.args.optString("to").let { if (Contacts.isMe(it)) "yourself" else it }} on WhatsApp?"
         else -> "Do you want me to ${action.capability.replace('_', ' ')}?"
     }
+
+    private fun who(to: String) = if (Contacts.isMe(to)) "yourself" else to
 
     fun requiresConfirmation(action: DeviceAction): Boolean = action.requiresConfirmation || listOf("send", "delete", "call", "purchase", "command").any { action.capability.contains(it, true) }
     fun validate(capability: String, args: JSONObject) {
@@ -89,6 +100,7 @@ object CapabilityPolicy {
             "dial_number" -> { exactKeys(args, "number"); number(args) }
             "compose_sms", "compose_whatsapp" -> { exactKeys(args, "number", "message"); number(args); text(args, "message", 1000) }
             "send_whatsapp" -> { exactKeys(args, "to", "message"); number(args, "to"); text(args, "message", 1000) }
+            "call_contact", "whatsapp_call" -> { exactKeys(args, "to"); number(args, "to") }
             "navigate" -> { exactKeys(args, "destination"); text(args, "destination", 200) }
             "play_youtube", "play_spotify", "web_search" -> { exactKeys(args, "query"); text(args, "query", 200) }
             else -> error("Unknown capability: $capability")
@@ -197,6 +209,24 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             val number = to(args.getString("number"))
             launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$number?text=" + Uri.encode(args.getString("message")))),
                 "Your WhatsApp message is ready. Tap send when you want.")
+        },
+        "call_contact" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("call_contact", args)
+            val number = to(args.getString("to"))
+            val who = args.getString("to").let { if (Contacts.isMe(it)) "you" else it }
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED)
+                launch(Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode("+$number"))), "Calling $who.")
+            else launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode("+$number"))),
+                "The dialer is ready for $who. Allow IRA to make calls in its settings, and next time I'll call by myself.")
+        },
+        "whatsapp_call" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("whatsapp_call", args)
+            val number = to(args.getString("to"))
+            val who = args.getString("to").let { if (Contacts.isMe(it)) "you" else it }
+            val helper = WhatsAppSender.enabled(context)
+            if (helper) WhatsAppSender.armCall { ok -> if (!ok) Speaker.say(context, "I couldn't start the WhatsApp call. The chat is open; tap the call button.") }
+            launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$number")),
+                if (helper) "WhatsApp calling $who." else "Their chat is open. Turn on IRA in Accessibility and I'll press call myself next time.")
         },
         "send_whatsapp" to CapabilityExecutor { args ->
             CapabilityPolicy.validate("send_whatsapp", args)

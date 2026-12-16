@@ -54,8 +54,12 @@ object HandsFree {
     val level = MutableStateFlow(0f)
     val status = MutableStateFlow("")
 
-    /** Android lets IRA open other apps while it is on screen, or always with "display over other apps". */
-    fun canOpenApps(context: Context): Boolean = IraLink.appVisible || Settings.canDrawOverlays(context)
+    /**
+     * Android lets IRA open other apps while it is on screen, and from the background when it has
+     * "display over other apps" or its accessibility helper turned on (Android exempts both).
+     */
+    fun canOpenApps(context: Context): Boolean =
+        IraLink.appVisible || Settings.canDrawOverlays(context) || WhatsAppSender.enabled(context)
 }
 
 /**
@@ -166,7 +170,9 @@ class HandsFreeService : Service() {
                 val link = IraLink.link
                 val response = if (link != null && link.connected) link.request(text, here)
                     else BrainClient().request(settings.urls.first(), settings.token, text, settings.deviceId, registry.capabilities, here)
-                Speaker.say(this@HandsFreeService, response.reply ?: "I didn't get an answer.")
+                val quietAction = response.actions.isNotEmpty() || response.confirmations.isNotEmpty()
+                response.reply?.takeIf { it.isNotBlank() }?.let { Speaker.say(this@HandsFreeService, it) }
+                    ?: run { if (!quietAction) Speaker.say(this@HandsFreeService, "I didn't get an answer.") }
                 Protocol.actionsForDevice(response.actions, settings.deviceId).forEach { run(it, registry, settings) }
                 if (response.confirmations.isNotEmpty()) Speaker.say(this@HandsFreeService, "Open IRA to confirm that.")
             } catch (e: Exception) {

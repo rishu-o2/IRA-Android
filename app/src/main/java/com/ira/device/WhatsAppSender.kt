@@ -28,9 +28,10 @@ class WhatsAppSender : AccessibilityService() {
         val pkg = event?.packageName?.toString() ?: return
         if (pkg !in PACKAGES) return
         val root = rootInActiveWindow ?: return
+        if (job.call) { call(job, root); return }
         val entry = root.findAccessibilityNodeInfosByViewId("$pkg:id/entry").firstOrNull()
         val send = root.findAccessibilityNodeInfosByViewId("$pkg:id/send").firstOrNull()
-            ?: findByDescription(root, "Send")
+            ?: findByDescription(root, "Send")?.let(::clickable)
         val typed = entry?.text?.toString() ?: return
         if (send == null || !sameText(typed, job.message)) return
         armed = null
@@ -39,13 +40,38 @@ class WhatsAppSender : AccessibilityService() {
         main.post { job.done(ok) }
     }
 
+    /** A WhatsApp voice call: press the chat's call button, then the "Call" in WhatsApp's own question. */
+    private fun call(job: Armed, root: AccessibilityNodeInfo) {
+        if (!job.pressedCall) {
+            val button = CALL_LABELS.firstNotNullOfOrNull { findByDescription(root, it) } ?: return
+            job.pressedCall = clickable(button)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            Log.d(TAG, "pressed voice call: ${job.pressedCall}")
+            if (job.pressedCall) main.postDelayed({ if (armed === job) { armed = null; main.post { job.done(true) } } }, 2500)
+            return
+        }
+        // WhatsApp may ask "Start voice call?": answer its Call button
+        val confirm = root.findAccessibilityNodeInfosByViewId("android:id/button1").firstOrNull()
+            ?: CONFIRM_LABELS.firstNotNullOfOrNull { label -> root.findAccessibilityNodeInfosByText(label).firstOrNull { it.text?.toString().equals(label, true) } }
+            ?: return
+        armed = null
+        val ok = clickable(confirm)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+        Log.d(TAG, "confirmed call: $ok")
+        main.post { job.done(ok) }
+    }
+
+    private fun clickable(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        var n: AccessibilityNodeInfo? = node
+        while (n != null && !n.isClickable) n = n.parent
+        return n
+    }
+
     private fun findByDescription(node: AccessibilityNodeInfo, description: String): AccessibilityNodeInfo? {
-        if (node.contentDescription?.toString().equals(description, ignoreCase = true) && node.isClickable) return node
+        if (node.contentDescription?.toString().equals(description, ignoreCase = true)) return node
         for (i in 0 until node.childCount) node.getChild(i)?.let { child -> findByDescription(child, description)?.let { return it } }
         return null
     }
 
-    private class Armed(val message: String, val done: (Boolean) -> Unit)
+    private class Armed(val message: String, val call: Boolean, val done: (Boolean) -> Unit) { var pressedCall = false }
 
     companion object {
         private const val TAG = "IRA-send"
@@ -63,8 +89,18 @@ class WhatsAppSender : AccessibilityService() {
         }
 
         /** Press Send for [message] in the next 20 s; [done] says whether it was sent. */
+        private val CALL_LABELS = listOf("Voice call", "Audio call", "Call")
+        private val CONFIRM_LABELS = listOf("Call", "CALL", "Voice call", "Start call")
+
+        /** Start a WhatsApp voice call from the chat IRA is opening, in the next 20 s. */
+        fun armCall(done: (Boolean) -> Unit) {
+            val job = Armed("", true, done)
+            armed = job
+            main.postDelayed({ if (armed === job) { armed = null; done(job.pressedCall) } }, 20_000)
+        }
+
         fun arm(message: String, done: (Boolean) -> Unit) {
-            val job = Armed(message, done)
+            val job = Armed(message, false, done)
             armed = job
             main.postDelayed({ if (armed === job) { armed = null; done(false) } }, 20_000)
         }
