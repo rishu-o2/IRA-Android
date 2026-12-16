@@ -28,7 +28,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
@@ -77,6 +79,11 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var token by remember { mutableStateOf(settings.token) }
     var deviceName by remember { mutableStateOf(settings.deviceName) }
     var stayConnected by remember { mutableStateOf(settings.stayConnected) }
+    var shareLocation by remember { mutableStateOf(settings.shareLocation && PhoneLocation.permitted(context)) }
+    val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        shareLocation = granted
+        settings.shareLocation = granted
+    }
     var allowText by remember { mutableStateOf(settings.allowedPackages.joinToString(", ")) }
     var paired by remember { mutableStateOf(settings.isPaired) }
     var showSettings by remember { mutableStateOf(!paired) }
@@ -206,13 +213,15 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 }
                 val link = IraLink.link
                 val viaLink = !test && link != null && link.connected
-                val response = if (viaLink) link!!.request(message).also { lastUrl = link.activeUrl ?: settings.url } else {
+                // the phone's approximate location, only if the owner shares it
+                val here = if (test) null else withContext(Dispatchers.IO) { PhoneLocation.current(context) }
+                val response = if (viaLink) link!!.request(message, here).also { lastUrl = link.activeUrl ?: settings.url } else {
                     // One request per connection: try the main brain, then the standby.
                     var failure: BrainException? = null
                     var answer: BrainResponse? = null
                     for (candidate in settings.urls) {
                         try {
-                            answer = client.request(candidate, settings.token, message, settings.deviceId, registry.capabilities)
+                            answer = client.request(candidate, settings.token, message, settings.deviceId, location = here, capabilities = registry.capabilities)
                             lastUrl = candidate
                             break
                         } catch (e: BrainException) {
@@ -314,6 +323,13 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Switch(checked = stayConnected, onCheckedChange = { stayConnected = it })
                     Text("Stay connected so my other devices can control this phone")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Switch(checked = shareLocation, onCheckedChange = { on ->
+                        if (on && !PhoneLocation.permitted(context)) locationPermission.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                        else { shareLocation = on; settings.shareLocation = on }
+                    })
+                    Text("Share this phone's approximate location with IRA (for weather where you are and \"where am I?\")")
                 }
                 Button(onClick = { savePairing(false); sendRequest("ping", true) }) { Text("Test connection") }
                 Button(onClick = { savePairing() }) { Text("Save and continue") }

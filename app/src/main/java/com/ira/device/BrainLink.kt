@@ -76,8 +76,8 @@ class BrainLink(
     }
 
     /** Send what the owner said; throws [BrainException] when not connected so callers can fall back. */
-    suspend fun request(text: String): BrainResponse {
-        val frame = call(UUID.randomUUID().toString()) { id -> Protocol.requestFrame(id, text) }
+    suspend fun request(text: String, location: Pair<Double, Double>? = null): BrainResponse {
+        val frame = call(UUID.randomUUID().toString()) { id -> Protocol.requestFrame(id, text, location) }
         return when (frame) {
             is ServerFrame.Reply -> frame.response
             is ServerFrame.Error -> BrainResponse(null, emptyList(), emptyList(), frame.message)
