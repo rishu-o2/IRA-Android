@@ -92,13 +92,19 @@ object Speaker {
     private fun playNatural(context: Context, text: String, gen: Int): Boolean {
         val settings = DeviceSettings(context)
         if (!settings.isPaired) return false
-        val url = speakUrl(IraLink.link?.activeUrl ?: settings.url) ?: return false
-        val request = Request.Builder().url(url).header("Authorization", "Bearer ${settings.token}")
-            .post(JSONObject().put("text", text.take(1000)).toString().toRequestBody("application/json".toMediaType())).build()
-        val audio = http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return false
-            response.body?.bytes() ?: return false
+        // The brain in use first, then the others: IRA Brain on a phone can't make the voice (no
+        // edge-tts there) but the laptop standby can.
+        val urls = (listOfNotNull(IraLink.link?.activeUrl) + settings.urls).distinct().mapNotNull(::speakUrl)
+        var audio: ByteArray? = null
+        for (url in urls) {
+            val request = Request.Builder().url(url).header("Authorization", "Bearer ${settings.token}")
+                .post(JSONObject().put("text", text.take(1000)).toString().toRequestBody("application/json".toMediaType())).build()
+            audio = runCatching {
+                http.newCall(request).execute().use { response -> if (response.isSuccessful) response.body?.bytes() else null }
+            }.getOrNull()
+            if (audio != null && audio.isNotEmpty()) break
         }
+        if (audio == null) return false
         if (audio.isEmpty() || gen != generation.get()) return gen != generation.get()
         val file = File(context.cacheDir, "ira-voice.mp3").apply { writeBytes(audio) }
         val done = CountDownLatch(1)
