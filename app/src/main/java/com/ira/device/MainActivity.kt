@@ -132,7 +132,14 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         BrainLink.State.AUTH_FAILED -> "Auth failed"
         BrainLink.State.OFFLINE -> "Offline"
     } else statusMessage
-    fun runLocal(action: DeviceAction) {
+    fun runLocal(action: DeviceAction, approved: Boolean = false) {
+        // Safety: a send or a call never runs without the owner's yes, whatever path got here.
+        if (CapabilityPolicy.requiresConfirmation(action) && !approved) {
+            android.util.Log.w("IRA-act", "refused unapproved ${action.capability}", Throwable("unapproved action path"))
+            addLine("IRA", "I need your yes first."); speak("I need your yes first.")
+            return
+        }
+        android.util.Log.d("IRA-act", "running ${action.capability} approved=$approved")
         try { val result = CapabilityRegistry(context, settings.allowedPackages).execute(action, settings.deviceId); addLine("IRA", result); speak(result) }
         catch (e: Exception) {
             // our own explanations ("I couldn't find Sonia in your contacts") are said as they are
@@ -146,7 +153,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         if (action.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             pendingCameraAction = action
             cameraDialog = true
-        } else runLocal(action)
+        } else runLocal(action, approved = true)
     }
     fun savePairing(continueToMain: Boolean = true) {
         if (url.isBlank() || token.isBlank()) {
@@ -261,6 +268,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                         speak("I refused that action because it was not valid or allowed.")
                         return@forEach
                     }
+                    android.util.Log.d("IRA-act", "brain asked for ${action.capability} confirm=${CapabilityPolicy.requiresConfirmation(action)}")
                     if (CapabilityPolicy.requiresConfirmation(action)) {
                         pending = action
                         pendingPhrase = confirmationPhrase(action)
