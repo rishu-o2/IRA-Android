@@ -46,6 +46,8 @@ object HandsFree {
     @Volatile var screenBlocks: Boolean = false
     /** A request is being answered: don't listen until IRA has replied. */
     @Volatile var busy: Boolean = false
+    /** A risky action waiting for the owner's spoken "yes" while IRA isn't on screen. */
+    @Volatile var pendingConfirm: DeviceAction? = null
     /** Until when (wall clock) speech needs no "IRA". */
     val followUpEnds = AtomicLong(0L)
     val awake = MutableStateFlow(false)
@@ -119,13 +121,29 @@ class HandsFreeService : Service() {
             HandsFree.awake.value = false
             HandsFree.followUpEnds.set(0)
             val screen = HandsFree.screen
-            if (screen != null) screen.onCommand(text) else answer(text)
+            val waiting = HandsFree.pendingConfirm
+            when {
+                screen != null -> screen.onCommand(text)
+                waiting != null -> {
+                    HandsFree.pendingConfirm = null
+                    when {
+                        WakeWord.isYes(text) -> {
+                            val settings = DeviceSettings(this@HandsFreeService)
+                            run(waiting, CapabilityRegistry(this@HandsFreeService, settings.allowedPackages), settings, confirmed = true)
+                        }
+                        WakeWord.isNo(text) -> Speaker.say(this@HandsFreeService, "Okay, I won't do that.")
+                        else -> answer(text)
+                    }
+                }
+                else -> answer(text)
+            }
         }
         override fun onWakeOnly() {
             HandsFree.awake.value = false
             val screen = HandsFree.screen
             if (screen != null) screen.onWakeOnly() else Speaker.say(this@HandsFreeService, "Yes?")
         }
+        override fun onAsleep() { HandsFree.awake.value = false }
         override fun onLevel(level: Float) { HandsFree.level.value = level }
         override fun onStatus(message: String) { HandsFree.status.value = message }
     }
@@ -160,15 +178,19 @@ class HandsFreeService : Service() {
         }
     }
 
-    private fun run(action: DeviceAction, registry: CapabilityRegistry, settings: DeviceSettings) {
+    private fun run(action: DeviceAction, registry: CapabilityRegistry, settings: DeviceSettings, confirmed: Boolean = false) {
         val camera = ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         val message = when {
             action.capability !in registry.capabilities -> "I can't do that on this phone."
-            CapabilityPolicy.requiresConfirmation(action) -> "Open IRA to confirm that."
+            CapabilityPolicy.requiresConfirmation(action) && !confirmed -> {
+                // ask out loud; the answer comes as a follow-up ("yes" / "no")
+                HandsFree.pendingConfirm = action
+                CapabilityPolicy.confirmationPhrase(action)
+            }
             action.capability in CapabilityPolicy.opensScreen && !HandsFree.canOpenApps(this) ->
                 "To open apps while I'm in the background, allow IRA to display over other apps in its settings."
             action.capability == "flashlight" && !camera -> "Open IRA once to allow flashlight control."
-            else -> runCatching { registry.execute(action, settings.deviceId) }.getOrElse { "I couldn't complete that action." }
+            else -> runCatching { registry.execute(action, settings.deviceId) }.getOrElse { (it as? IllegalStateException)?.message ?: "I couldn't complete that action." }
         }
         if (action.capability != "announce") Speaker.say(this, message)
     }

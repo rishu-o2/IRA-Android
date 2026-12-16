@@ -61,12 +61,7 @@ private enum class LinkState { CONNECTED, CONNECTING, OFFLINE, AUTH_FAILED }
 /** A confirmation plus how to answer it: over the open connection or by HTTP. */
 private data class PendingConfirmation(val confirmation: Confirmation, val viaLink: Boolean)
 
-private fun confirmationPhrase(action: DeviceAction): String = when (action.capability) {
-    "set_volume" -> "Do you want me to set the media volume to ${action.args.optInt("level")} percent?"
-    "flashlight" -> "Do you want me to turn the flashlight ${if (action.args.optBoolean("on")) "on" else "off"}?"
-    "open_app" -> "Do you want me to open ${action.args.optString("package_name")}?"
-    else -> "Do you want me to ${action.capability.replace('_', ' ')}?"
-}
+private fun confirmationPhrase(action: DeviceAction): String = CapabilityPolicy.confirmationPhrase(action)
 
 @Composable
 private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak: (String) -> Unit) {
@@ -80,6 +75,8 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var token by remember { mutableStateOf(settings.token) }
     var deviceName by remember { mutableStateOf(settings.deviceName) }
     var stayConnected by remember { mutableStateOf(settings.stayConnected) }
+    var canReadContacts by remember { mutableStateOf(Contacts.permitted(context)) }
+    val contactsPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> canReadContacts = granted }
     var shareLocation by remember { mutableStateOf(settings.shareLocation && PhoneLocation.permitted(context)) }
     val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         shareLocation = granted
@@ -135,7 +132,19 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     } else statusMessage
     fun runLocal(action: DeviceAction) {
         try { val result = CapabilityRegistry(context, settings.allowedPackages).execute(action, settings.deviceId); addLine("IRA", result); speak(result) }
-        catch (_: Exception) { addLine("IRA", "I couldn't complete that action."); speak("I couldn't complete that action.") }
+        catch (e: Exception) {
+            // our own explanations ("I couldn't find Sonia in your contacts") are said as they are
+            val why = (e as? IllegalStateException)?.message ?: "I couldn't complete that action."
+            addLine("IRA", why); speak(why)
+        }
+    }
+    /** The owner said yes (tap or voice) to the pending risky action. */
+    fun approvePending(action: DeviceAction) {
+        pending = null
+        if (action.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            pendingCameraAction = action
+            cameraDialog = true
+        } else runLocal(action)
     }
     fun savePairing(continueToMain: Boolean = true) {
         if (url.isBlank() || token.isBlank()) {
@@ -271,13 +280,23 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     // Hands-free: while IRA is on screen the service hands what it heard to this screen, and pauses
     // while Hold to talk, a dialog or the settings are in use (it pauses for speaking and thinking itself).
-    HandsFree.screenBlocks = showSettings || listening || holding || pending != null || confirmations.isNotEmpty() ||
+    // A pending "Send ... ?" doesn't block: hands-free listens for "yes" or "no" to it.
+    HandsFree.screenBlocks = showSettings || listening || holding || confirmations.isNotEmpty() ||
         permissionDialog || cameraDialog
     LaunchedEffect(thinking) { HandsFree.busy = thinking }
     DisposableEffect(onScreen) {
         if (onScreen) HandsFree.screen = object : HandsFree.Screen {
             override fun onAwake() {}
-            override fun onCommand(text: String) { if (WakeWord.isStop(text)) stopSpeech() else sendRequest(text) }
+            override fun onCommand(text: String) {
+                val waiting = pending
+                when {
+                    waiting != null && WakeWord.isYes(text) -> approvePending(waiting)
+                    waiting != null && WakeWord.isNo(text) -> { pending = null; speak("Okay, I won't do that.") }
+                    waiting != null -> speak("Say yes or no. $pendingPhrase")
+                    WakeWord.isStop(text) -> stopSpeech()
+                    else -> sendRequest(text)
+                }
+            }
             override fun onWakeOnly() { speak("Yes?") }
         }
         onDispose { HandsFree.screen = null }
@@ -329,6 +348,14 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                     Switch(checked = listenInBackground, onCheckedChange = { on -> listenInBackground = on; settings.listenInBackground = on })
                     Text("Keep listening for \"IRA\" when the app is in the background (uses more battery; a notification shows while it listens)")
                 }
+                if (!canReadContacts)
+                    OutlinedButton(onClick = { contactsPermission.launch(Manifest.permission.READ_CONTACTS) }) {
+                        Text("Let IRA find your contacts' numbers (for calls and messages by name)")
+                    }
+                if (!WhatsAppSender.enabled(context))
+                    OutlinedButton(onClick = { context.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) {
+                        Text("Let IRA press Send in WhatsApp (turn on \"IRA\" in Accessibility)")
+                    }
                 if (listenInBackground && !android.provider.Settings.canDrawOverlays(context))
                     OutlinedButton(onClick = {
                         context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -397,13 +424,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         if (local != null) {
             AlertDialog(onDismissRequest = { pending = null }, title = { Text("Confirm action") }, text = { Text(pendingPhrase) },
                 confirmButton = {
-                    TextButton(onClick = {
-                        pending = null
-                        if (local.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                            pendingCameraAction = local
-                            cameraDialog = true
-                        } else runLocal(local)
-                    }) { Text("Yes") }
+                    TextButton(onClick = { approvePending(local) }) { Text("Yes") }
                 },
                 dismissButton = { TextButton(onClick = { pending = null; speak("Okay, I won't do that.") }) { Text("No") } })
         } else confirmations.firstOrNull()?.let { item ->

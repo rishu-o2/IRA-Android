@@ -20,6 +20,14 @@ object WakeWord {
         return heard.substring(match.range.last + 1).trim()
     }
 
+    private val yes = Regex("^\\W*(yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|send it|send|confirm|confirmed|haan|han|haa|ha|ji|haan ji|ji haan|theek hai|kar do|bhej do|yes please|please do)\\W*(please|ira|sir|ji)?\\W*$", RegexOption.IGNORE_CASE)
+    private val no = Regex("^\\W*(no|nope|nah|don't|do not|cancel|stop|wait|nahi|nahin|mat|mat karo|rehne do|leave it|never ?mind)\\b.*$", RegexOption.IGNORE_CASE)
+
+    /** A spoken yes to "Send ... ?" (English or Hindi), as on the laptop. */
+    fun isYes(heard: String): Boolean = yes.matches(heard.trim())
+    /** A spoken no. */
+    fun isNo(heard: String): Boolean = no.matches(heard.trim())
+
     /** "Stop", "wait", "bas"...: cut IRA off instead of asking anything. */
     fun isStop(heard: String): Boolean = stop.matches(heard.trim())
 

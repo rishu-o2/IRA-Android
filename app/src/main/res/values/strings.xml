@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="whatsapp_sender_description">Lets IRA press Send in WhatsApp, only for a message you just approved by saying yes. It watches only WhatsApp and does nothing else.</string>
+</resources>
