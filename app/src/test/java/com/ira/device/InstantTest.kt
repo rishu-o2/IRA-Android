@@ -150,3 +150,9 @@ class WakeWordMishearingTest {
         assertEquals("open YouTube", WakeWord.command("Elvira open YouTube"))
     }
 }
+
+class FollowUpTest {
+    @Test fun followUpsAreAShortWindow() {
+        assertEquals(5_000L, WakeWord.FOLLOW_UP_MS)
+    }
+}
