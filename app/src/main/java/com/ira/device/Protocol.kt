@@ -50,8 +50,9 @@ object Protocol {
     fun actionsForDevice(actions: List<DeviceAction>, deviceId: String): List<DeviceAction> = actions.filter { it.device == deviceId }
 
     /** Version 1: one request per connection. */
-    fun request(text: String, deviceId: String, capabilities: List<String>): String = JSONObject()
-        .put("text", text).put("device_id", deviceId).put("capabilities", JSONArray(capabilities)).put("platform", "android").toString()
+    fun request(text: String, deviceId: String, capabilities: List<String>, location: Pair<Double, Double>? = null): String = JSONObject()
+        .put("text", text).put("device_id", deviceId).put("capabilities", JSONArray(capabilities)).put("platform", "android")
+        .apply { if (location != null) put("location", PhoneLocation.json(location)) }.toString()
 
     fun hello(deviceId: String, name: String, capabilities: List<CapabilitySpec>): String = JSONObject()
         .put("type", "hello").put("device_id", deviceId).put("name", name).put("platform", "android")
@@ -68,7 +69,9 @@ object Protocol {
         return JSONObject().put("name", spec.name).put("args", args).also { if (spec.description.isNotBlank()) it.put("description", spec.description) }
     }
 
-    fun requestFrame(id: String, text: String): String = JSONObject().put("type", "request").put("id", id).put("text", text).toString()
+    fun requestFrame(id: String, text: String, location: Pair<Double, Double>? = null): String =
+        JSONObject().put("type", "request").put("id", id).put("text", text)
+            .apply { if (location != null) put("location", PhoneLocation.json(location)) }.toString()
 
     fun actionResult(id: String, ok: Boolean, message: String): String =
         JSONObject().put("type", "action_result").put("id", id).put("ok", ok).put("message", message.take(500)).toString()

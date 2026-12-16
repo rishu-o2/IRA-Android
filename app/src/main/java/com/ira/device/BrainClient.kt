@@ -28,7 +28,8 @@ class BrainClient(private val http: OkHttpClient = OkHttpClient.Builder().pingIn
     private var failures = 0
     private var lastFailureAt = 0L
 
-    suspend fun request(url: String, token: String, text: String, deviceId: String, capabilities: List<String>): BrainResponse = mutex.withLock {
+    suspend fun request(url: String, token: String, text: String, deviceId: String, capabilities: List<String>,
+                        location: Pair<Double, Double>? = null): BrainResponse = mutex.withLock {
         val waitMs = synchronized(this) {
             if (failures == 0) 0L else (minOf(30_000L, 1_000L shl (failures - 1)) - (System.currentTimeMillis() - lastFailureAt)).coerceAtLeast(0L)
         }
@@ -44,7 +45,7 @@ class BrainClient(private val http: OkHttpClient = OkHttpClient.Builder().pingIn
                     }
                     ws = http.newWebSocket(req, object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
-                            if (!webSocket.send(Protocol.request(text, deviceId, capabilities))) finish {
+                            if (!webSocket.send(Protocol.request(text, deviceId, capabilities, location))) finish {
                                 continuation.resumeWithException(BrainException(BrainException.Kind.UNREACHABLE, "Could not send request"))
                             }
                         }

@@ -33,6 +33,8 @@ object Speaker {
     @Volatile private var ttsReady = false
     @Volatile private var worker: Thread? = null
     @Volatile private var appContext: Context? = null
+    // The line being spoken; stop() releases it at once (a stopped player never reports completion).
+    @Volatile private var current: CountDownLatch? = null
 
     /** True while IRA is speaking or has lines waiting. */
     @Volatile var speaking: Boolean = false; private set
@@ -58,6 +60,7 @@ object Speaker {
         queue.clear()
         runCatching { player?.stop() }
         tts?.stop()
+        current?.countDown()
         speaking = false
     }
 
@@ -99,6 +102,8 @@ object Speaker {
         if (audio.isEmpty() || gen != generation.get()) return gen != generation.get()
         val file = File(context.cacheDir, "ira-voice.mp3").apply { writeBytes(audio) }
         val done = CountDownLatch(1)
+        current = done
+        if (gen != generation.get()) return true
         val mp = MediaPlayer().apply {
             setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -121,6 +126,8 @@ object Speaker {
         repeat(30) { if (!ttsReady) Thread.sleep(100) }
         if (!ttsReady || gen != generation.get()) return
         val done = CountDownLatch(1)
+        current = done
+        if (gen != generation.get()) return
         val id = "ira-$gen-${text.hashCode()}"
         engine.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}

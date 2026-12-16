@@ -142,3 +142,11 @@ class WakeWordTest {
         assertTrue(!WakeWord.isStop("stop the music on spotify"))
     }
 }
+
+class WakeWordMishearingTest {
+    @Test fun whatThePhoneHeardForIraWakesIt() {
+        assertEquals("how are you", WakeWord.command("aloevera how are you"))
+        assertEquals("what's the time", WakeWord.command("Aloe Vera what's the time"))
+        assertEquals("open YouTube", WakeWord.command("Elvira open YouTube"))
+    }
+}

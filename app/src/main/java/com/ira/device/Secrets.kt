@@ -29,6 +29,10 @@ class DeviceSettings(context: Context) {
     var stayConnected: Boolean
         get() = prefs.getBoolean("stay_connected", true)
         set(value) = prefs.edit().putBoolean("stay_connected", value).apply()
+    /** Send the phone's approximate location with requests (weather where you are, "where am I?"). */
+    var shareLocation: Boolean
+        get() = prefs.getBoolean("share_location", false)
+        set(value) = prefs.edit().putBoolean("share_location", value).apply()
     /** Listen for "IRA" while the app is on screen. */
     var handsFree: Boolean
         get() = prefs.getBoolean("hands_free", false)
