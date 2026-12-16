@@ -12,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -40,7 +43,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             else SpeechRecognizer.createSpeechRecognizer(this)
         }
         LinkService.start(this)
-        setContent { IraApp(recognizer, { tts?.stop() }, { text -> tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ira-reply") }) }
+        // IRA's own voice (made by the brain), or the phone's when that isn't available.
+        setContent { IraApp(recognizer, { Speaker.stop() }, { text -> Speaker.stop(); Speaker.say(this, text) }) }
     }
     override fun onResume() { super.onResume(); IraLink.appVisible = true }
     override fun onPause() { IraLink.appVisible = false; super.onPause() }
@@ -82,7 +86,32 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var input by remember { mutableStateOf("") }
     var transcript by remember { mutableStateOf(listOf<Line>()) }
     var listening by remember { mutableStateOf(false) }
+    var thinking by remember { mutableStateOf(false) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
+    var speaking by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { while (true) { speaking = Speaker.speaking; kotlinx.coroutines.delay(100) } }
     var speechError by remember { mutableStateOf("") }
+    // Hands-free: listen for "IRA" while the app is on screen, then for follow-ups without it.
+    var handsFree by remember { mutableStateOf(settings.handsFree) }
+    var onScreen by remember { mutableStateOf(true) }
+    var followUpUntil by remember { mutableLongStateOf(0L) }
+    var wakeRound by remember { mutableIntStateOf(0) }
+    var holding by remember { mutableStateOf(false) }
+    val lifecycle = androidx.compose.ui.platform.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) onScreen = true
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE) { onScreen = false; runCatching { recognizer?.cancel() }; listening = false }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    // when IRA finishes speaking, the owner can answer without the wake word
+    LaunchedEffect(speaking) {
+        if (!speaking && handsFree) followUpUntil = System.currentTimeMillis() + WakeWord.FOLLOW_UP_MS
+        // never listen to IRA's own voice
+        if (speaking && listening && !holding) { runCatching { recognizer?.cancel() }; listening = false }
+    }
     var pending by remember { mutableStateOf<DeviceAction?>(null) }
     var pendingPhrase by remember { mutableStateOf("") }
     var pendingCameraAction by remember { mutableStateOf<DeviceAction?>(null) }
@@ -156,8 +185,23 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         state = LinkState.CONNECTING
         statusMessage = "Connecting"
         scope.launch {
+            thinking = !test
             try {
                 val registry = CapabilityRegistry(context, settings.allowedPackages)
+                // Simple requests (time, battery, flashlight, alarms, opening apps) are answered here at once.
+                val instant = if (test) null else Instant.match(message, settings.deviceId, registry.capabilities)
+                if (instant != null) {
+                    state = LinkState.CONNECTED
+                    statusMessage = shownStatus
+                    if (instant.reply.isNotEmpty()) { addLine("IRA", instant.reply); speak(instant.reply) }
+                    instant.action?.let { action ->
+                        if (action.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            pendingCameraAction = action
+                            cameraDialog = true
+                        } else runLocal(action)
+                    }
+                    return@launch
+                }
                 val link = IraLink.link
                 val viaLink = !test && link != null && link.connected
                 val response = if (viaLink) link!!.request(message).also { lastUrl = link.activeUrl ?: settings.url } else {
@@ -213,12 +257,35 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 if (!test) addLine("IRA", messageText)
                 speak(messageText)
                 if (test) statusMessage = messageText
-            }
+            } finally { thinking = false }
         }
     }
     fun submit(text: String) { if (text.isNotBlank()) { input = ""; sendRequest(text) } }
+    val micGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    val quiet = handsFree && onScreen && !showSettings && !listening && !holding && !speaking && !thinking && pending == null &&
+        confirmations.isEmpty() && !permissionDialog && !cameraDialog && recognizer != null && micGranted
+    LaunchedEffect(quiet, wakeRound) {
+        if (!quiet) return@LaunchedEffect
+        kotlinx.coroutines.delay(350)
+        speechError = ""
+        beginListening(recognizer, { listening = true }, { heard ->
+            listening = false
+            val following = System.currentTimeMillis() < followUpUntil
+            val command = if (following) heard.trim() else WakeWord.command(heard)
+            when {
+                command == null -> wakeRound++                                   // not for IRA: keep waiting
+                WakeWord.isStop(command) -> { followUpUntil = 0; stopSpeech(); wakeRound++ }
+                command.isEmpty() -> { followUpUntil = System.currentTimeMillis() + WakeWord.FOLLOW_UP_MS; speak("Yes?") }
+                else -> { followUpUntil = 0; sendRequest(command) }
+            }
+        }, { _ ->
+            listening = false
+            if (System.currentTimeMillis() >= followUpUntil) followUpUntil = 0
+            wakeRound++
+        }, { micLevel = it })
+    }
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; submit(heard) }, { message -> listening = false; speechError = message })
+        if (granted) beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; submit(heard) }, { message -> listening = false; speechError = message }, { micLevel = it })
         else speechError = "Microphone permission denied. Enable it in Android settings to use voice input."
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -228,7 +295,16 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         else if (!granted) { addLine("IRA", "Camera permission is needed to control the flashlight."); speak("Camera permission is needed to control the flashlight.") }
     }
 
-    MaterialTheme {
+    val coreState = when {
+        listening -> CoreState.LISTENING
+        speaking -> CoreState.SPEAKING
+        thinking -> CoreState.THINKING
+        state == LinkState.OFFLINE -> CoreState.OFFLINE
+        else -> CoreState.IDLE
+    }
+    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF38E8FF), onPrimary = Color(0xFF00141A),
+        background = Color(0xFF02060A), surface = Color(0xFF02060A))) {
+      Surface(Modifier.fillMaxSize(), color = Color(0xFF02060A)) {
         if (showSettings) {
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Pair with IRA", style = MaterialTheme.typography.headlineMedium)
@@ -249,25 +325,38 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
             Column(Modifier.fillMaxSize().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     AssistChip(onClick = {}, label = { Text(shownStatus) })
+                    FilterChip(selected = handsFree, onClick = {
+                        if (!handsFree && !micGranted) { permissionDialog = true; return@FilterChip }
+                        handsFree = !handsFree
+                        settings.handsFree = handsFree
+                        if (!handsFree) { runCatching { recognizer?.cancel() }; listening = false; followUpUntil = 0 }
+                        else speak("Say IRA when you need me.")
+                    }, label = { Text(if (handsFree) "Say \"IRA\": on" else "Say \"IRA\": off") })
                     TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(transcript) { line -> Text("${line.who}: ${line.text}", Modifier.padding(vertical = 6.dp)) }
-                }
+                // The JARVIS core; the conversation stays hidden, only IRA's last words show as a caption.
+                IraCore(coreState, micLevel, Modifier.weight(1f).fillMaxWidth())
+                val caption = transcript.lastOrNull { it.who == "IRA" }?.text.orEmpty()
+                Text(when (coreState) { CoreState.LISTENING -> "Listening…"; CoreState.THINKING -> "Thinking…"; else -> caption },
+                    Modifier.fillMaxWidth(), color = CorePalette.of(coreState), textAlign = TextAlign.Center, maxLines = 3,
+                    style = MaterialTheme.typography.bodyLarge)
                 if (speechError.isNotBlank()) Text(speechError, color = MaterialTheme.colorScheme.error)
                 Box(Modifier.fillMaxWidth().height(104.dp).pointerInput(recognizer) {
                     detectTapGestures(onPress = {
+                        holding = true
                         stopSpeech()
                         if (recognizer != null) {
                             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; if (heard.isNotBlank()) sendRequest(heard) }, { message -> listening = false; speechError = message })
+                                beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; if (heard.isNotBlank()) sendRequest(heard) }, { message -> listening = false; speechError = message }, { micLevel = it })
                             } else permissionDialog = true
                         } else speechError = "Speech recognition is unavailable on this device. Type your message instead."
                         val released = tryAwaitRelease()
+                        holding = false
                         if (released && recognizer != null && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) runCatching { recognizer.stopListening() }
                     })
                 }, contentAlignment = Alignment.Center) {
-                    Surface(color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
+                    Surface(color = CorePalette.of(coreState).copy(alpha = if (listening) 0.35f else 0.16f), contentColor = CorePalette.of(coreState),
+                        border = BorderStroke(1.dp, CorePalette.of(coreState).copy(alpha = 0.7f)),
                         shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxSize()) {
                         Box(contentAlignment = Alignment.Center) { Text(if (listening) "Listening..." else "Hold to talk", style = MaterialTheme.typography.headlineSmall) }
                     }
@@ -300,7 +389,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         }
         if (permissionDialog) {
             AlertDialog(onDismissRequest = { permissionDialog = false }, title = { Text("Microphone access") },
-                text = { Text("IRA uses the microphone only while you hold the talk button. Your speech is transcribed on this phone and only the resulting text is sent to your configured brain.") },
+                text = { Text("IRA uses the microphone while you hold the talk button, and, if you turn on Say \"IRA\", while the app is on screen to hear its name. Your speech is transcribed by the phone's speech service and only the resulting text is sent to your configured brain.") },
                 confirmButton = { TextButton(onClick = { permissionDialog = false; audioPermission.launch(Manifest.permission.RECORD_AUDIO) }) { Text("Continue") } },
                 dismissButton = { TextButton(onClick = { permissionDialog = false; speechError = "Microphone permission was not requested." }) { Text("Cancel") } })
         }
@@ -310,15 +399,17 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 confirmButton = { TextButton(onClick = { cameraDialog = false; cameraPermission.launch(Manifest.permission.CAMERA) }) { Text("Continue") } },
                 dismissButton = { TextButton(onClick = { cameraDialog = false; pendingCameraAction = null }) { Text("Cancel") } })
         }
+      }
     }
 }
 
-private fun beginListening(recognizer: SpeechRecognizer?, started: () -> Unit, result: (String) -> Unit, failed: (String) -> Unit) {
+private fun beginListening(recognizer: SpeechRecognizer?, started: () -> Unit, result: (String) -> Unit, failed: (String) -> Unit, level: (Float) -> Unit = {}) {
     if (recognizer == null) return
+    runCatching { recognizer.cancel() }  // a hands-free round may be running
     recognizer.setRecognitionListener(object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) { started() }
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) { level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onError(error: Int) { failed(when (error) {

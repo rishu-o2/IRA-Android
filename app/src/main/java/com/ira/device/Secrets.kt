@@ -29,5 +29,9 @@ class DeviceSettings(context: Context) {
     var stayConnected: Boolean
         get() = prefs.getBoolean("stay_connected", true)
         set(value) = prefs.edit().putBoolean("stay_connected", value).apply()
+    /** Listen for "IRA" while the app is on screen. */
+    var handsFree: Boolean
+        get() = prefs.getBoolean("hands_free", false)
+        set(value) = prefs.edit().putBoolean("hands_free", value).apply()
     val isPaired: Boolean get() = url.isNotBlank() && token.isNotBlank()
 }

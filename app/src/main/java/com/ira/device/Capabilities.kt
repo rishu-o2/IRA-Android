@@ -2,6 +2,8 @@ package com.ira.device
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.provider.AlarmClock
 import android.media.AudioManager
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraCharacteristics
@@ -11,7 +13,14 @@ import kotlin.math.roundToInt
 fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
-    val names = listOf("set_volume", "flashlight", "open_app", "get_battery")
+    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "announce", "set_alarm", "set_timer",
+        "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "navigate", "play_youtube", "play_spotify", "web_search")
+
+    /** Actions that open another app's screen. Android only allows that while IRA is on screen. */
+    val opensScreen = setOf("open_app", "set_alarm", "set_timer", "open_app_named", "dial_number", "compose_sms",
+        "compose_whatsapp", "navigate", "play_youtube", "play_spotify", "web_search")
+
+    private val phoneNumber = Regex("\\+?[0-9][0-9 ()-]{2,19}")
 
     /** Exact argument formats sent to IRA-OS in the hello frame. */
     fun specs(available: List<String>, allowedPackages: Set<String>): List<CapabilitySpec> = available.mapNotNull { name ->
@@ -21,6 +30,21 @@ object CapabilityPolicy {
             "open_app" -> CapabilitySpec(name, mapOf("package_name" to ArgSpec("string")),
                 "Open an app on the phone. Allowed package names: " + allowedPackages.sorted().joinToString(", "))
             "get_battery" -> CapabilitySpec(name, emptyMap(), "Read the phone's battery level")
+            "announce" -> CapabilitySpec(name, mapOf("text" to ArgSpec("string")), "Say a short message out loud on the phone (reminders use this)")
+            "set_alarm" -> CapabilitySpec(name, mapOf("hour" to ArgSpec("int", 0, 23), "minute" to ArgSpec("int", 0, 59), "label" to ArgSpec("string")),
+                "Set an alarm on the phone's clock (24-hour time)")
+            "set_timer" -> CapabilitySpec(name, mapOf("seconds" to ArgSpec("int", 1, 86400), "label" to ArgSpec("string")), "Start a countdown timer on the phone")
+            "open_app_named" -> CapabilitySpec(name, mapOf("name" to ArgSpec("string")), "Open any installed app on the phone by its name, e.g. Instagram")
+            "dial_number" -> CapabilitySpec(name, mapOf("number" to ArgSpec("string")),
+                "Open the phone's dialer with a number ready; the owner taps call. Use a number the owner gave")
+            "compose_sms" -> CapabilitySpec(name, mapOf("number" to ArgSpec("string"), "message" to ArgSpec("string")),
+                "Open a text message to a number with the message written; the owner taps send")
+            "compose_whatsapp" -> CapabilitySpec(name, mapOf("number" to ArgSpec("string"), "message" to ArgSpec("string")),
+                "Open WhatsApp with a message to a number (with country code) written; the owner taps send")
+            "navigate" -> CapabilitySpec(name, mapOf("destination" to ArgSpec("string")), "Start directions to a place in Google Maps")
+            "play_youtube" -> CapabilitySpec(name, mapOf("query" to ArgSpec("string")), "Search YouTube for a video or song")
+            "play_spotify" -> CapabilitySpec(name, mapOf("query" to ArgSpec("string")), "Search Spotify for a song, artist or playlist")
+            "web_search" -> CapabilitySpec(name, mapOf("query" to ArgSpec("string")), "Search the web in the phone's browser")
             else -> null
         }
     }
@@ -35,13 +59,49 @@ object CapabilityPolicy {
                 require(packageName is String && packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "package_name must be a valid package name" }
             }
             "get_battery" -> exactKeys(args)
+            "announce" -> { exactKeys(args, "text"); text(args, "text") }
+            "set_alarm" -> {
+                exactKeys(args, "hour", "minute", "label")
+                require((args.get("hour") as? Int)?.let { it in 0..23 } == true) { "hour must be 0 to 23" }
+                require((args.get("minute") as? Int)?.let { it in 0..59 } == true) { "minute must be 0 to 59" }
+                require(args.get("label") is String && args.getString("label").length <= 100) { "label must be short text" }
+            }
+            "set_timer" -> {
+                exactKeys(args, "seconds", "label")
+                require((args.get("seconds") as? Int)?.let { it in 1..86400 } == true) { "seconds must be 1 to 86400" }
+                require(args.get("label") is String && args.getString("label").length <= 100) { "label must be short text" }
+            }
+            "open_app_named" -> { exactKeys(args, "name"); text(args, "name", 60) }
+            "dial_number" -> { exactKeys(args, "number"); number(args) }
+            "compose_sms", "compose_whatsapp" -> { exactKeys(args, "number", "message"); number(args); text(args, "message", 1000) }
+            "navigate" -> { exactKeys(args, "destination"); text(args, "destination", 200) }
+            "play_youtube", "play_spotify", "web_search" -> { exactKeys(args, "query"); text(args, "query", 200) }
             else -> error("Unknown capability: $capability")
         }
+    }
+    private fun text(args: JSONObject, key: String, max: Int = 500) {
+        val value = args.get(key)
+        require(value is String && value.isNotBlank() && value.length <= max) { "$key must be text of at most $max characters" }
+    }
+    private fun number(args: JSONObject) {
+        val value = args.get("number")
+        require(value is String && value.matches(phoneNumber)) { "number must be a phone number" }
     }
     private fun exactKeys(args: JSONObject, vararg keys: String) { require(args.keys().asSequence().toSet() == keys.toSet()) { "Invalid arguments" } }
 }
 
 class CapabilityRegistry(private val context: Context, allowedPackages: Set<String>) {
+    private fun launch(intent: Intent, done: String): String {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return done
+    }
+    private fun launchFirst(done: String, vararg intents: Intent): String {
+        val usable = intents.firstOrNull { it.resolveActivity(context.packageManager) != null } ?: intents.last()
+        return launch(usable, done)
+    }
+    private fun digits(number: String) = number.filter { it.isDigit() || it == '+' }
+
     private val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val camera = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val allowed = allowedPackages
@@ -76,6 +136,75 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             val scale = battery?.getIntExtra("scale", -1) ?: -1
             require(level >= 0 && scale > 0) { "Battery status unavailable" }
             "Battery is ${level * 100 / scale} percent"
+        },
+        "announce" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("announce", args)
+            Speaker.say(context, args.getString("text"))
+            "Said it out loud on the phone."
+        },
+        "set_alarm" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("set_alarm", args)
+            val hour = args.getInt("hour"); val minute = args.getInt("minute")
+            launch(Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, hour).putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, args.getString("label").ifBlank { "IRA" }).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
+                "Alarm set for ${"%02d:%02d".format(hour, minute)}.")
+        },
+        "set_timer" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("set_timer", args)
+            val seconds = args.getInt("seconds")
+            launch(Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, seconds)
+                .putExtra(AlarmClock.EXTRA_MESSAGE, args.getString("label").ifBlank { "IRA" }).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
+                "Timer started for ${Instant.spokenDuration(seconds)}.")
+        },
+        "open_app_named" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("open_app_named", args)
+            val wanted = args.getString("name").trim()
+            val apps = context.packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+                .map { it.loadLabel(context.packageManager).toString() to it.activityInfo.packageName }
+            val match = AppNames.best(wanted, apps) ?: error("I couldn't find an app called $wanted")
+            val intent = context.packageManager.getLaunchIntentForPackage(match.second) ?: error("That app cannot be opened")
+            launch(intent, "Opening ${match.first}.")
+        },
+        "dial_number" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("dial_number", args)
+            launch(Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(digits(args.getString("number"))))), "The dialer is ready. Tap call when you want.")
+        },
+        "compose_sms" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("compose_sms", args)
+            launch(Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(digits(args.getString("number"))))).putExtra("sms_body", args.getString("message")),
+                "Your message is ready. Tap send when you want.")
+        },
+        "compose_whatsapp" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("compose_whatsapp", args)
+            val number = digits(args.getString("number")).removePrefix("+")
+            launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/$number?text=" + Uri.encode(args.getString("message")))),
+                "Your WhatsApp message is ready. Tap send when you want.")
+        },
+        "navigate" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("navigate", args)
+            val place = Uri.encode(args.getString("destination"))
+            launchFirst("Starting directions to ${args.getString("destination")}.",
+                Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$place")).setPackage("com.google.android.apps.maps"),
+                Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$place")))
+        },
+        "play_youtube" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("play_youtube", args)
+            val query = args.getString("query")
+            launchFirst("Searching YouTube for $query.",
+                Intent(Intent.ACTION_SEARCH).setPackage("com.google.android.youtube").putExtra("query", query),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query))))
+        },
+        "play_spotify" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("play_spotify", args)
+            val query = args.getString("query")
+            launchFirst("Searching Spotify for $query.",
+                Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query))),
+                Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + Uri.encode(query))))
+        },
+        "web_search" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("web_search", args)
+            val query = args.getString("query")
+            launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(query))), "Searching the web for $query.")
         }
     )
     val capabilities: List<String> get() = CapabilityPolicy.names.filter {
@@ -102,7 +231,7 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             validate(action, action.device)
             when {
                 CapabilityPolicy.requiresConfirmation(action) -> false to "That needs to be approved on the phone itself."
-                action.capability == "open_app" && !appVisible -> false to "Android only lets IRA open apps while it is on screen."
+                action.capability in CapabilityPolicy.opensScreen && !appVisible -> false to "Android only lets IRA open apps while it is on screen."
                 action.capability == "flashlight" && !hasCameraPermission -> false to "Open IRA on the phone once to allow flashlight control."
                 else -> true to execute(action, action.device)
             }
