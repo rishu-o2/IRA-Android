@@ -158,6 +158,20 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         scope.launch {
             try {
                 val registry = CapabilityRegistry(context, settings.allowedPackages)
+                // Simple requests (time, battery, flashlight, alarms, opening apps) are answered here at once.
+                val instant = if (test) null else Instant.match(message, settings.deviceId, registry.capabilities)
+                if (instant != null) {
+                    state = LinkState.CONNECTED
+                    statusMessage = shownStatus
+                    if (instant.reply.isNotEmpty()) { addLine("IRA", instant.reply); speak(instant.reply) }
+                    instant.action?.let { action ->
+                        if (action.capability == "flashlight" && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                            pendingCameraAction = action
+                            cameraDialog = true
+                        } else runLocal(action)
+                    }
+                    return@launch
+                }
                 val link = IraLink.link
                 val viaLink = !test && link != null && link.connected
                 val response = if (viaLink) link!!.request(message).also { lastUrl = link.activeUrl ?: settings.url } else {
