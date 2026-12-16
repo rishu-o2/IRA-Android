@@ -23,6 +23,9 @@ object WakeWord {
     /** "Stop", "wait", "bas"...: cut IRA off instead of asking anything. */
     fun isStop(heard: String): Boolean = stop.matches(heard.trim())
 
-    /** How long after IRA answers the owner can keep talking without the wake word, as on the laptop. */
-    const val FOLLOW_UP_MS = 8_000L
+    /**
+     * How long after IRA answers (or says "Yes?") the owner can keep talking without the wake word.
+     * 5 s, shorter than the laptop's 8: the phone's listener picked up background talk as follow-ups.
+     */
+    const val FOLLOW_UP_MS = 5_000L
 }
