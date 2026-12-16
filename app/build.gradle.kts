@@ -15,6 +15,8 @@ android {
         versionCode = 1
         versionName = "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Vosk's native libraries: phones only (64- and 32-bit ARM); keeps the app ~20 MB smaller
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
     buildFeatures { compose = true }
     compileOptions {
@@ -23,7 +25,30 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isIncludeAndroidResources = true }
+    // The wake-word model (Vosk small Indian English, Apache 2.0) is downloaded at build time,
+    // not kept in git; see the voskModel task below.
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/vosk-assets"))
+    androidResources { noCompress += "zip" }
 }
+
+// Fetches the Vosk model once into app/vosk-download (git-ignored) and packs it as an asset.
+val voskModelName = "vosk-model-small-en-in-0.4"
+val voskModel by tasks.registering {
+    val cache = layout.projectDirectory.file("vosk-download/$voskModelName.zip")
+    val out = layout.buildDirectory.file("generated/vosk-assets/vosk-model.zip")
+    outputs.file(out)
+    doLast {
+        val cached = cache.asFile
+        if (!cached.exists() || cached.length() < 30_000_000) {
+            cached.parentFile.mkdirs()
+            uri("https://alphacephei.com/vosk/models/$voskModelName.zip").toURL().openStream().use { input ->
+                cached.outputStream().use { input.copyTo(it) }
+            }
+        }
+        cached.copyTo(out.get().asFile, overwrite = true)
+    }
+}
+tasks.named("preBuild") { dependsOn(voskModel) }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
@@ -40,6 +65,9 @@ dependencies {
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // offline wake word ("IRA") and speech recognition
+    implementation("com.alphacephei:vosk-android:0.3.47@aar")
+    implementation("net.java.dev.jna:jna:5.13.0@aar")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

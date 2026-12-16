@@ -7,7 +7,9 @@ package com.ira.device
  */
 object WakeWord {
     private val spellings = listOf("ira", "iraa", "irah", "eira", "eyra", "ayra", "aira", "aera", "eera", "i ra", "i\\.r\\.a", "hira",
-        "eda", "ida", "iia", "i\\.i\\.a", "irra", "ayira", "ayeera")
+        "eda", "ida", "iia", "i\\.i\\.a", "irra", "ayira", "ayeera",
+        // what Google's on-device recognizer (en-IN) wrote for "IRA" on the owner's phone
+        "aloe ?vera", "alvira", "elvira", "ayera", "aayra", "iyra", "eyera", "hey ?ra")
     private const val GREETING = "(?:hey|hi|hello|he|ok|okay|oye|o|hai)"
     private val wake = Regex("^\\W*(?:$GREETING\\W+)?(?:${spellings.joinToString("|")})\\b\\W*", RegexOption.IGNORE_CASE)
     private val stop = Regex("^\\W*(stop|wait|enough|quiet|shut up|cancel|ruko|ruk jao|bas|chup|that's all|never ?mind)\\b\\W*$", RegexOption.IGNORE_CASE)
