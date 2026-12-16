@@ -12,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +21,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -83,6 +86,10 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var input by remember { mutableStateOf("") }
     var transcript by remember { mutableStateOf(listOf<Line>()) }
     var listening by remember { mutableStateOf(false) }
+    var thinking by remember { mutableStateOf(false) }
+    var micLevel by remember { mutableFloatStateOf(0f) }
+    var speaking by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { while (true) { speaking = Speaker.speaking; kotlinx.coroutines.delay(100) } }
     var speechError by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<DeviceAction?>(null) }
     var pendingPhrase by remember { mutableStateOf("") }
@@ -157,6 +164,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         state = LinkState.CONNECTING
         statusMessage = "Connecting"
         scope.launch {
+            thinking = !test
             try {
                 val registry = CapabilityRegistry(context, settings.allowedPackages)
                 // Simple requests (time, battery, flashlight, alarms, opening apps) are answered here at once.
@@ -228,12 +236,12 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 if (!test) addLine("IRA", messageText)
                 speak(messageText)
                 if (test) statusMessage = messageText
-            }
+            } finally { thinking = false }
         }
     }
     fun submit(text: String) { if (text.isNotBlank()) { input = ""; sendRequest(text) } }
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; submit(heard) }, { message -> listening = false; speechError = message })
+        if (granted) beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; submit(heard) }, { message -> listening = false; speechError = message }, { micLevel = it })
         else speechError = "Microphone permission denied. Enable it in Android settings to use voice input."
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -243,7 +251,16 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
         else if (!granted) { addLine("IRA", "Camera permission is needed to control the flashlight."); speak("Camera permission is needed to control the flashlight.") }
     }
 
-    MaterialTheme {
+    val coreState = when {
+        listening -> CoreState.LISTENING
+        speaking -> CoreState.SPEAKING
+        thinking -> CoreState.THINKING
+        state == LinkState.OFFLINE -> CoreState.OFFLINE
+        else -> CoreState.IDLE
+    }
+    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF38E8FF), onPrimary = Color(0xFF00141A),
+        background = Color(0xFF02060A), surface = Color(0xFF02060A))) {
+      Surface(Modifier.fillMaxSize(), color = Color(0xFF02060A)) {
         if (showSettings) {
             Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("Pair with IRA", style = MaterialTheme.typography.headlineMedium)
@@ -266,23 +283,27 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                     AssistChip(onClick = {}, label = { Text(shownStatus) })
                     TextButton(onClick = { showSettings = true }) { Text("Settings") }
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                    items(transcript) { line -> Text("${line.who}: ${line.text}", Modifier.padding(vertical = 6.dp)) }
-                }
+                // The JARVIS core; the conversation stays hidden, only IRA's last words show as a caption.
+                IraCore(coreState, micLevel, Modifier.weight(1f).fillMaxWidth())
+                val caption = transcript.lastOrNull { it.who == "IRA" }?.text.orEmpty()
+                Text(when (coreState) { CoreState.LISTENING -> "Listening…"; CoreState.THINKING -> "Thinking…"; else -> caption },
+                    Modifier.fillMaxWidth(), color = CorePalette.of(coreState), textAlign = TextAlign.Center, maxLines = 3,
+                    style = MaterialTheme.typography.bodyLarge)
                 if (speechError.isNotBlank()) Text(speechError, color = MaterialTheme.colorScheme.error)
                 Box(Modifier.fillMaxWidth().height(104.dp).pointerInput(recognizer) {
                     detectTapGestures(onPress = {
                         stopSpeech()
                         if (recognizer != null) {
                             if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; if (heard.isNotBlank()) sendRequest(heard) }, { message -> listening = false; speechError = message })
+                                beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; if (heard.isNotBlank()) sendRequest(heard) }, { message -> listening = false; speechError = message }, { micLevel = it })
                             } else permissionDialog = true
                         } else speechError = "Speech recognition is unavailable on this device. Type your message instead."
                         val released = tryAwaitRelease()
                         if (released && recognizer != null && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) runCatching { recognizer.stopListening() }
                     })
                 }, contentAlignment = Alignment.Center) {
-                    Surface(color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
+                    Surface(color = CorePalette.of(coreState).copy(alpha = if (listening) 0.35f else 0.16f), contentColor = CorePalette.of(coreState),
+                        border = BorderStroke(1.dp, CorePalette.of(coreState).copy(alpha = 0.7f)),
                         shape = MaterialTheme.shapes.extraLarge, modifier = Modifier.fillMaxSize()) {
                         Box(contentAlignment = Alignment.Center) { Text(if (listening) "Listening..." else "Hold to talk", style = MaterialTheme.typography.headlineSmall) }
                     }
@@ -325,15 +346,16 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 confirmButton = { TextButton(onClick = { cameraDialog = false; cameraPermission.launch(Manifest.permission.CAMERA) }) { Text("Continue") } },
                 dismissButton = { TextButton(onClick = { cameraDialog = false; pendingCameraAction = null }) { Text("Cancel") } })
         }
+      }
     }
 }
 
-private fun beginListening(recognizer: SpeechRecognizer?, started: () -> Unit, result: (String) -> Unit, failed: (String) -> Unit) {
+private fun beginListening(recognizer: SpeechRecognizer?, started: () -> Unit, result: (String) -> Unit, failed: (String) -> Unit, level: (Float) -> Unit = {}) {
     if (recognizer == null) return
     recognizer.setRecognitionListener(object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) { started() }
         override fun onBeginningOfSpeech() {}
-        override fun onRmsChanged(rmsdB: Float) {}
+        override fun onRmsChanged(rmsdB: Float) { level(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)) }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onError(error: Int) { failed(when (error) {

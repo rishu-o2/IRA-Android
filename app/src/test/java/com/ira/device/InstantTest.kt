@@ -107,3 +107,17 @@ class SpeakerUrlTest {
         assertNull(Speaker.speakUrl("not a url"))
     }
 }
+
+class IraCoreTest {
+    @Test fun particlesCoverTheWholeSphereEvenly() {
+        val points = spherePoints(900)
+        assertEquals(900, points.size)
+        for (p in points) assertEquals(1.0, Math.sqrt((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).toDouble()), 1e-4)
+        assertTrue(points.count { it[1] > 0 } in 440..460)  // half on top, half below
+        assertTrue(points.count { it[0] > 0 } in 420..480)
+    }
+
+    @Test fun everyStateHasItsOwnColour() {
+        assertEquals(CoreState.values().size, CoreState.values().map { CorePalette.of(it) }.toSet().size)
+    }
+}
