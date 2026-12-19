@@ -50,6 +50,8 @@ class LinkService : Service() {
         startInForeground("Connecting to IRA")
         link = BrainLink(scope, ::runRemote)
         IraLink.link = link
+        // IRA speaks up by itself when the phone's battery runs low (Android sends this at about 15-20%).
+        registerReceiver(lowBattery, android.content.IntentFilter(Intent.ACTION_BATTERY_LOW))
         scope.launch {
             link.state.collect { state ->
                 IraLink.publish(state)
@@ -77,7 +79,17 @@ class LinkService : Service() {
         return START_STICKY
     }
 
+    private val lowBattery = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val status = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = status?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = status?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            Speaker.say(context, lowBatteryLine(if (level >= 0 && scale > 0) level * 100 / scale else null))
+        }
+    }
+
     override fun onDestroy() {
+        runCatching { unregisterReceiver(lowBattery) }
         link.stop()
         if (IraLink.link === link) IraLink.link = null
         IraLink.publish(BrainLink.State.OFFLINE)
@@ -112,6 +124,10 @@ class LinkService : Service() {
     }
 
     companion object {
+        fun lowBatteryLine(percent: Int?): String =
+            if (percent == null) "Your phone's battery is running low. You may want to charge it."
+            else "Your phone is down to $percent percent, boss. You may want to charge it."
+
         private const val CHANNEL = "ira-link"
         private const val NOTIFICATION_ID = 1
 

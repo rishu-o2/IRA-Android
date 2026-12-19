@@ -30,3 +30,10 @@ class SpeakerPiecesTest {
         assertEquals(listOf("Sure. Opening Chrome."), Speaker.pieces("Sure. Opening Chrome."))
     }
 }
+
+class LowBatteryTest {
+    @Test fun theWarningNamesThePercent() {
+        assertEquals("Your phone is down to 15 percent, boss. You may want to charge it.", LinkService.lowBatteryLine(15))
+        assertEquals("Your phone's battery is running low. You may want to charge it.", LinkService.lowBatteryLine(null))
+    }
+}
