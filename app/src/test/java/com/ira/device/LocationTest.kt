@@ -19,3 +19,14 @@ class LocationTest {
         assertFalse(JSONObject(Protocol.request("hi", "phone", emptyList())).has("location"))
     }
 }
+
+class SpeakerPiecesTest {
+    @Test fun aLongReplyStartsWithItsFirstSentence() {
+        val long = "It's 16 degrees in Phagwara right now. It's quite overcast out there, with a high of 17 today. Only a 6 percent chance of rain. Tomorrow looks foggy."
+        val pieces = Speaker.pieces(long)
+        assertEquals("It's 16 degrees in Phagwara right now.", pieces[0])
+        assertEquals(2, pieces.size)
+        assertEquals(long, pieces.joinToString(" "))
+        assertEquals(listOf("Sure. Opening Chrome."), Speaker.pieces("Sure. Opening Chrome."))
+    }
+}
