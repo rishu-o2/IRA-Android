@@ -43,6 +43,8 @@ object Instant {
     private val mediaPrevious = Regex("(?:play (?:the )?)?(?:previous|last)(?: (?:song|track|one|video))?|go back(?: one)?(?: song| track)?")
     private val mediaPause = Regex("(?:pause|stop)(?: (?:the |this |my )?(?:music|song|track|video|playback))?")
     private val mediaPlay = Regex("(?:resume|continue|play)(?: (?:the |my )?(?:music|song|track|video|playback))?|play (?:some )?music")
+    private val look = Regex("what(?:'s| is) (?:this|that)(?: thing)?|what am i (?:looking at|holding)|what do you see|(?:take a )?look at (?:this|that)|" +
+        "(?:read|translate|identify|describe) (?:this|that)(?: for me| to me)?|what does (?:this|that|it) say|what (?:colou?r|brand|plant|animal|food) is (?:this|that)")
     private val torch = Regex("(?:turn |switch )?(?:the )?(?:flashlight|torch|flash) (on|off)|turn (on|off) (?:the )?(?:flashlight|torch|flash)")
     private val volume = Regex("(?:set |change |put )?(?:the )?volume (?:to |at )?(\\d{1,3})\\s*(?:%|percent)?")
     private val alarm = Regex("(?:set |make |create )?(?:an |a )?alarm (?:for |at )?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?(?: (?:in the |at |tonight|this )?(morning|evening|night|afternoon))?")
@@ -72,6 +74,7 @@ object Instant {
             }
             if (media != null) return Result("", action(device, "media_control", JSONObject().put("action", media)))
         }
+        if (can("look") && look.matches(command)) return Result("", action(device, "look", JSONObject().put("question", command.replaceFirstChar { it.uppercase() } + "?")))
         if (can("status_report")) status.matchEntire(command)?.let { return Result("", action(device, "status_report", JSONObject())) }
         if (can("get_battery")) battery.matchEntire(command)?.let { return Result("", action(device, "get_battery", JSONObject())) }
         if (can("flashlight")) torch.matchEntire(command)?.let { m ->

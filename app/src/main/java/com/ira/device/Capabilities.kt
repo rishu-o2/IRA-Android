@@ -16,12 +16,12 @@ import kotlin.math.roundToInt
 fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
-    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "read_messages", "reply_message", "media_control", "announce", "set_alarm", "set_timer",
+    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "read_messages", "reply_message", "media_control", "look", "announce", "set_alarm", "set_timer",
         "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
 
     /** Actions that open another app's screen. Android only allows that while IRA is on screen. */
     val opensScreen = setOf("open_app", "set_alarm", "set_timer", "open_app_named", "dial_number", "compose_sms",
-        "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
+        "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "look", "navigate", "play_youtube", "play_spotify", "web_search")
 
     // Descriptions reach the brain cut to 200 characters: keep them short.
     private const val WHO = "a number, or the contact's name as said (the phone looks it up), or 'me'. Never invent a number"
@@ -36,6 +36,8 @@ object CapabilityPolicy {
             "open_app" -> CapabilitySpec(name, mapOf("package_name" to ArgSpec("string")),
                 "Open an app on the phone. Allowed package names: " + allowedPackages.sorted().joinToString(", "))
             "get_battery" -> CapabilitySpec(name, emptyMap(), "Read the phone's battery level")
+            "look" -> CapabilitySpec(name, mapOf("question" to ArgSpec("string")),
+                "Look through the phone's back camera and answer the question about what it sees (what is this, read this, translate this)")
             "media_control" -> CapabilitySpec(name, mapOf("action" to ArgSpec("string")),
                 "Control the music or video playing on the phone. action: play, pause, next or previous")
             "read_messages" -> CapabilitySpec(name, emptyMap(), "Read out the phone's latest incoming WhatsApp and text messages")
@@ -95,6 +97,7 @@ object CapabilityPolicy {
             }
             "get_battery", "status_report", "read_messages" -> exactKeys(args)
             "reply_message" -> { exactKeys(args, "message"); text(args, "message", 1000) }
+            "look" -> { exactKeys(args, "question"); text(args, "question", 500) }
             "media_control" -> { exactKeys(args, "action"); require(args.get("action") in MEDIA_KEYS.keys) { "action must be play, pause, next or previous" } }
             "announce" -> { exactKeys(args, "text"); text(args, "text") }
             "set_alarm" -> {
@@ -178,6 +181,11 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             val scale = battery?.getIntExtra("scale", -1) ?: -1
             require(level >= 0 && scale > 0) { "Battery status unavailable" }
             "Battery is ${level * 100 / scale} percent"
+        },
+        "look" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("look", args)
+            Eyes.ask(context, args.getString("question"))
+            "Let me take a look."
         },
         "media_control" to CapabilityExecutor { args ->
             CapabilityPolicy.validate("media_control", args)

@@ -112,6 +112,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var onScreen by remember { mutableStateOf(true) }
     var listenInBackground by remember { mutableStateOf(settings.listenInBackground) }
     var readMessages by remember { mutableStateOf(settings.readMessages) }
+    val lookFor by Eyes.pending.collectAsState()   // a question waiting for a photo
     // The "IRA" listener runs in HandsFreeService (so it can go on in the background); these mirror it.
     val awake by HandsFree.awake.collectAsState()          // "IRA" was just heard
     val wakeStatus by HandsFree.status.collectAsState()    // getting ready / a problem
@@ -327,6 +328,21 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     }
     // Android lets a microphone service start only while IRA is on screen.
     LaunchedEffect(handsFree, onScreen, micGranted) { if (handsFree && onScreen && micGranted) HandsFreeService.start(context) }
+    // IRA's eyes: when a question is waiting and IRA is on screen, take one photo and ask the brain about it.
+    val lookPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) { Eyes.pending.value = null; addLine("IRA", "I need the camera to look at things."); speak("I need the camera to look at things.") }
+    }
+    val cameraGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+    LaunchedEffect(lookFor, onScreen, cameraGranted) {
+        val question = lookFor ?: return@LaunchedEffect
+        if (!onScreen) return@LaunchedEffect
+        if (!cameraGranted) { lookPermission.launch(Manifest.permission.CAMERA); return@LaunchedEffect }
+        Eyes.pending.value = null
+        thinking = true
+        val reply = try { Eyes.look(context, question) } finally { thinking = false }
+        addLine("IRA", reply)
+        speak(reply)
+    }
     val audioPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) beginListening(recognizer, { listening = true }, { heard -> listening = false; input = heard; submit(heard) }, { message -> listening = false; speechError = message }, { micLevel = it })
         else speechError = "Microphone permission denied. Enable it in Android settings to use voice input."
