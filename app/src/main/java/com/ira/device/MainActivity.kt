@@ -111,6 +111,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
     var handsFree by remember { mutableStateOf(settings.handsFree) }
     var onScreen by remember { mutableStateOf(true) }
     var listenInBackground by remember { mutableStateOf(settings.listenInBackground) }
+    var readMessages by remember { mutableStateOf(settings.readMessages) }
     // The "IRA" listener runs in HandsFreeService (so it can go on in the background); these mirror it.
     val awake by HandsFree.awake.collectAsState()          // "IRA" was just heard
     val wakeStatus by HandsFree.status.collectAsState()    // getting ready / a problem
@@ -370,6 +371,13 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Switch(checked = listenInBackground, onCheckedChange = { on -> listenInBackground = on; settings.listenInBackground = on })
                     Text("Keep listening for \"IRA\" when the app is in the background (uses more battery; a notification shows while it listens)")
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Switch(checked = readMessages, onCheckedChange = { on ->
+                        readMessages = on; settings.readMessages = on
+                        if (on && !Messages.allowed(context)) context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                    })
+                    Text("Read my incoming WhatsApp and text messages aloud (turn on \"IRA\" under notification access); say \"reply ...\" to answer")
                 }
                 if (!canCall)
                     OutlinedButton(onClick = { callPermission.launch(Manifest.permission.CALL_PHONE) }) {

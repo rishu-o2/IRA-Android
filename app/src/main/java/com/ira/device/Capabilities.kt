@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
-    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "announce", "set_alarm", "set_timer",
+    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "read_messages", "reply_message", "announce", "set_alarm", "set_timer",
         "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
 
     /** Actions that open another app's screen. Android only allows that while IRA is on screen. */
@@ -36,6 +36,9 @@ object CapabilityPolicy {
             "open_app" -> CapabilitySpec(name, mapOf("package_name" to ArgSpec("string")),
                 "Open an app on the phone. Allowed package names: " + allowedPackages.sorted().joinToString(", "))
             "get_battery" -> CapabilitySpec(name, emptyMap(), "Read the phone's battery level")
+            "read_messages" -> CapabilitySpec(name, emptyMap(), "Read out the phone's latest incoming WhatsApp and text messages")
+            "reply_message" -> CapabilitySpec(name, mapOf("message" to ArgSpec("string")),
+                "Reply to the latest incoming message with this text. The phone confirms first")
             "status_report" -> CapabilitySpec(name, emptyMap(), "Full status report of the phone: battery, storage, memory, network, problems")
             "announce" -> CapabilitySpec(name, mapOf("text" to ArgSpec("string")), "Say a short message out loud on the phone (reminders use this)")
             "set_alarm" -> CapabilitySpec(name, mapOf("hour" to ArgSpec("int", 0, 23), "minute" to ArgSpec("int", 0, 59), "label" to ArgSpec("string")),
@@ -68,13 +71,14 @@ object CapabilityPolicy {
         "open_app" -> "Do you want me to open ${action.args.optString("package_name")}?"
         "call_contact" -> "Call ${who(action.args.optString("to"))}?"
         "whatsapp_call" -> "WhatsApp call ${who(action.args.optString("to"))}?"
+        "reply_message" -> "Reply to ${Messages.replyTarget()?.from ?: "the last message"}: \"${action.args.optString("message")}\"?"
         "send_whatsapp" -> "Send \"${action.args.optString("message")}\" to ${action.args.optString("to").let { if (Contacts.isMe(it)) "yourself" else it }} on WhatsApp?"
         else -> "Do you want me to ${action.capability.replace('_', ' ')}?"
     }
 
     private fun who(to: String) = if (Contacts.isMe(to)) "yourself" else to
 
-    fun requiresConfirmation(action: DeviceAction): Boolean = action.requiresConfirmation || listOf("send", "delete", "call", "purchase", "command").any { action.capability.contains(it, true) }
+    fun requiresConfirmation(action: DeviceAction): Boolean = action.requiresConfirmation || action.capability == "reply_message" || listOf("send", "delete", "call", "purchase", "command").any { action.capability.contains(it, true) }
     fun validate(capability: String, args: JSONObject) {
         when (capability) {
             "set_volume" -> { exactKeys(args, "level"); val value = args.get("level"); require(value is Int && value in 0..100) { "level must be an integer from 0 to 100" } }
@@ -84,7 +88,8 @@ object CapabilityPolicy {
                 val packageName = args.get("package_name")
                 require(packageName is String && packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "package_name must be a valid package name" }
             }
-            "get_battery", "status_report" -> exactKeys(args)
+            "get_battery", "status_report", "read_messages" -> exactKeys(args)
+            "reply_message" -> { exactKeys(args, "message"); text(args, "message", 1000) }
             "announce" -> { exactKeys(args, "text"); text(args, "text") }
             "set_alarm" -> {
                 exactKeys(args, "hour", "minute", "label")
@@ -167,6 +172,15 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             val scale = battery?.getIntExtra("scale", -1) ?: -1
             require(level >= 0 && scale > 0) { "Battery status unavailable" }
             "Battery is ${level * 100 / scale} percent"
+        },
+        "read_messages" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("read_messages", args)
+            if (!Messages.allowed(context)) "Allow IRA to see notifications in its settings, and I'll read your messages."
+            else Messages.summary()
+        },
+        "reply_message" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("reply_message", args)
+            Messages.reply(context, args.getString("message"))
         },
         "status_report" to CapabilityExecutor { args ->
             CapabilityPolicy.validate("status_report", args)
