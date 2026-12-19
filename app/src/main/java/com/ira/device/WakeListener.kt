@@ -94,6 +94,11 @@ class WakeListener(private val context: Context) {
             var followAtStart = false
             var lastPartial = ""
             var partialChangedAt = 0L
+            // Battery: speech recognition is the expensive part, so in a quiet room nothing is
+            // recognized at all. The last 0.6 s is kept, so the start of "IRA" isn't lost.
+            val preRoll = ArrayDeque<ByteArray>()
+            var quietSince = 0L
+            var resting = false
             while (running) {
                 val n = record.read(buffer, 0, buffer.size)
                 if (n <= 0) continue
@@ -101,6 +106,24 @@ class WakeListener(private val context: Context) {
                 val l = level(buffer, n)
                 if (l > peak) peak = l
                 if (now - lastLevelAt > 70) { lastLevelAt = now; main.post { events.onLevel(l) } }
+
+                if (l >= QUIET_LEVEL) quietSince = 0L else if (quietSince == 0L) quietSince = now
+                val midSentence = hinted || lastPartial.isNotEmpty() || wakeWords.isNotEmpty() || fullWords.isNotEmpty()
+                if (quietSince != 0L && now - quietSince > 1500 && !midSentence && !followUp()) {
+                    if (!resting) { resting = true; Log.d(TAG, "quiet: resting") }
+                    preRoll.addLast(buffer.copyOf(n))
+                    if (preRoll.size > 6) preRoll.removeFirst()
+                    continue
+                }
+                if (resting) {
+                    resting = false
+                    Log.d(TAG, "sound: listening again")
+                    for (chunk in preRoll) {
+                        if (wake.acceptWaveForm(chunk, chunk.size)) wakeWords += parse(JSONObject(wake.result))
+                        if (full.acceptWaveForm(chunk, chunk.size)) fullWords += parse(JSONObject(full.result))
+                    }
+                    preRoll.clear()
+                }
 
                 if (wake.acceptWaveForm(buffer, n)) wakeWords += parse(JSONObject(wake.result))
                 else if (!hinted && JSONObject(wake.partialResult).optString("partial").split(" ").contains("ira")) {
@@ -149,6 +172,8 @@ class WakeListener(private val context: Context) {
 
     companion object {
         private const val TAG = "IRA-wake"
+        /** Below this microphone level (see [level]) the room counts as quiet. */
+        const val QUIET_LEVEL = 0.06f
         const val MODEL_NAME = "vosk-model-small-en-in-0.4"
         // Only "IRA" and its greetings; "[unk]" soaks up every other word.
         const val WAKE_GRAMMAR = """["ira", "hey ira", "okay ira", "hi ira", "[unk]"]"""
