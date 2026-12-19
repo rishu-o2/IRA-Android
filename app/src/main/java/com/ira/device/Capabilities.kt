@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
-    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "read_messages", "reply_message", "announce", "set_alarm", "set_timer",
+    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "read_messages", "reply_message", "media_control", "announce", "set_alarm", "set_timer",
         "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
 
     /** Actions that open another app's screen. Android only allows that while IRA is on screen. */
@@ -36,6 +36,8 @@ object CapabilityPolicy {
             "open_app" -> CapabilitySpec(name, mapOf("package_name" to ArgSpec("string")),
                 "Open an app on the phone. Allowed package names: " + allowedPackages.sorted().joinToString(", "))
             "get_battery" -> CapabilitySpec(name, emptyMap(), "Read the phone's battery level")
+            "media_control" -> CapabilitySpec(name, mapOf("action" to ArgSpec("string")),
+                "Control the music or video playing on the phone. action: play, pause, next or previous")
             "read_messages" -> CapabilitySpec(name, emptyMap(), "Read out the phone's latest incoming WhatsApp and text messages")
             "reply_message" -> CapabilitySpec(name, mapOf("message" to ArgSpec("string")),
                 "Reply to the latest incoming message with this text. The phone confirms first")
@@ -64,6 +66,9 @@ object CapabilityPolicy {
             else -> null
         }
     }
+    val MEDIA_KEYS = mapOf("play" to android.view.KeyEvent.KEYCODE_MEDIA_PLAY, "pause" to android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
+        "next" to android.view.KeyEvent.KEYCODE_MEDIA_NEXT, "previous" to android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+
     /** What IRA asks before a risky action, out loud and on screen. */
     fun confirmationPhrase(action: DeviceAction): String = when (action.capability) {
         "set_volume" -> "Do you want me to set the media volume to ${action.args.optInt("level")} percent?"
@@ -90,6 +95,7 @@ object CapabilityPolicy {
             }
             "get_battery", "status_report", "read_messages" -> exactKeys(args)
             "reply_message" -> { exactKeys(args, "message"); text(args, "message", 1000) }
+            "media_control" -> { exactKeys(args, "action"); require(args.get("action") in MEDIA_KEYS.keys) { "action must be play, pause, next or previous" } }
             "announce" -> { exactKeys(args, "text"); text(args, "text") }
             "set_alarm" -> {
                 exactKeys(args, "hour", "minute", "label")
@@ -172,6 +178,15 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             val scale = battery?.getIntExtra("scale", -1) ?: -1
             require(level >= 0 && scale > 0) { "Battery status unavailable" }
             "Battery is ${level * 100 / scale} percent"
+        },
+        "media_control" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("media_control", args)
+            val action = args.getString("action")
+            val key = CapabilityPolicy.MEDIA_KEYS.getValue(action)
+            val audio = context.getSystemService(AudioManager::class.java)
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, key))
+            audio.dispatchMediaKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, key))
+            when (action) { "play" -> "Playing."; "pause" -> "Paused."; "next" -> "Next one."; else -> "Going back one." }
         },
         "read_messages" to CapabilityExecutor { args ->
             CapabilityPolicy.validate("read_messages", args)
