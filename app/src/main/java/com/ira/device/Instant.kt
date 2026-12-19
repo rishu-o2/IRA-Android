@@ -39,6 +39,10 @@ object Instant {
     private val status = Regex("(?:give me (?:a |the )?|run (?:a |the )?)?(?:full |system |phone )?(?:status|status report|diagnostics?|system check|systems? status)(?: report)?")
     private val readMessages = Regex("(?:read (?:me )?(?:my |the )?(?:new |latest |last |unread )?messages?|(?:any|do i have(?: any)?) (?:new |unread )?messages?|what did (?:he|she|they) say|read (?:it|that) again)")
     private val reply = Regex("^(?:(?:hey |ok |okay )?ira[, ]+)?(?:reply|respond|answer|write back|tell (?:him|her|them))(?: (?:to (?:him|her|them)|back))?(?: (?:saying|with|that))?[,: ]+(.+)$", RegexOption.IGNORE_CASE)
+    private val mediaNext = Regex("(?:play (?:the )?)?(?:next|skip)(?: (?:the |this )?(?:song|track|one|video))?|skip (?:it|this)")
+    private val mediaPrevious = Regex("(?:play (?:the )?)?(?:previous|last)(?: (?:song|track|one|video))?|go back(?: one)?(?: song| track)?")
+    private val mediaPause = Regex("(?:pause|stop)(?: (?:the |this |my )?(?:music|song|track|video|playback))?")
+    private val mediaPlay = Regex("(?:resume|continue|play)(?: (?:the |my )?(?:music|song|track|video|playback))?|play (?:some )?music")
     private val torch = Regex("(?:turn |switch )?(?:the )?(?:flashlight|torch|flash) (on|off)|turn (on|off) (?:the )?(?:flashlight|torch|flash)")
     private val volume = Regex("(?:set |change |put )?(?:the )?volume (?:to |at )?(\\d{1,3})\\s*(?:%|percent)?")
     private val alarm = Regex("(?:set |make |create )?(?:an |a )?alarm (?:for |at )?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?(?: (?:in the |at |tonight|this )?(morning|evening|night|afternoon))?")
@@ -57,6 +61,16 @@ object Instant {
             val message = m.groupValues[1].trim()
             if (message.isNotEmpty() && Messages.replyTarget() != null)
                 return Result("", action(device, "reply_message", JSONObject().put("message", message.replaceFirstChar { it.uppercase() })))
+        }
+        if (can("media_control")) {
+            val media = when {
+                mediaNext.matches(command) -> "next"
+                mediaPrevious.matches(command) -> "previous"
+                mediaPause.matches(command) -> "pause"
+                mediaPlay.matches(command) -> "play"
+                else -> null
+            }
+            if (media != null) return Result("", action(device, "media_control", JSONObject().put("action", media)))
         }
         if (can("status_report")) status.matchEntire(command)?.let { return Result("", action(device, "status_report", JSONObject())) }
         if (can("get_battery")) battery.matchEntire(command)?.let { return Result("", action(device, "get_battery", JSONObject())) }

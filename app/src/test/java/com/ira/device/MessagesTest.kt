@@ -40,3 +40,17 @@ class MessagesTest {
         assertTrue(CapabilityPolicy.requiresConfirmation(DeviceAction("phone", "reply_message", org.json.JSONObject().put("message", "ok"), false)))
     }
 }
+
+class MediaTest {
+    private fun media(said: String) = Instant.match(said, "phone", CapabilityPolicy.names)?.action?.takeIf { it.capability == "media_control" }?.args?.optString("action")
+    @Test fun musicIsControlledByShortPhrases() {
+        assertEquals("next", media("next song")); assertEquals("next", media("IRA, skip this"))
+        assertEquals("previous", media("previous track")); assertEquals("pause", media("pause the music"))
+        assertEquals("play", media("resume")); assertEquals("play", media("play some music"))
+        assertNull(media("play despacito on spotify")); assertNull(media("stop the timer"))
+    }
+    @Test fun onlyTheFourActionsAreAllowed() {
+        CapabilityPolicy.validate("media_control", org.json.JSONObject().put("action", "next"))
+        org.junit.Assert.assertThrows(Exception::class.java) { CapabilityPolicy.validate("media_control", org.json.JSONObject().put("action", "delete")) }
+    }
+}
