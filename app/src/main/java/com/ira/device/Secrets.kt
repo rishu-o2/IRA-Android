@@ -33,6 +33,10 @@ class DeviceSettings(context: Context) {
     var shareLocation: Boolean
         get() = prefs.getBoolean("share_location", false)
         set(value) = prefs.edit().putBoolean("share_location", value).apply()
+    /** Speak incoming WhatsApp and text messages out loud (needs notification access). */
+    var readMessages: Boolean
+        get() = prefs.getBoolean("read_messages", false)
+        set(value) = prefs.edit().putBoolean("read_messages", value).apply()
     /** Keep listening for "IRA" after the app leaves the screen (a microphone foreground service). */
     var listenInBackground: Boolean
         get() = prefs.getBoolean("listen_in_background", false)
