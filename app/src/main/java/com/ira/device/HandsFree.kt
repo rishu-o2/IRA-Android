@@ -71,6 +71,8 @@ class HandsFreeService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private lateinit var listener: WakeListener
     private var listening = false
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var awakeUntil = 0L   // "IRA" alone was heard: stay awake for the command until then
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -82,6 +84,11 @@ class HandsFreeService : Service() {
         val notification = notification()
         if (Build.VERSION.SDK_INT >= 30) startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         else startForeground(NOTIFICATION_ID, notification)
+        // Keep hearing "IRA" with the screen off, like Siri (only when background listening is on).
+        if (DeviceSettings(this).listenInBackground) wakeLock = runCatching {
+            getSystemService(android.os.PowerManager::class.java)
+                .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "ira:hands-free").apply { acquire() }
+        }.getOrNull()
         scope.launch { control() }
     }
 
@@ -96,6 +103,8 @@ class HandsFreeService : Service() {
     override fun onDestroy() {
         listener.stop()
         HandsFree.awake.value = false
+        IraOverlay.hide()
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
         scope.cancel()
         super.onDestroy()
     }
@@ -112,6 +121,16 @@ class HandsFreeService : Service() {
             // when IRA finishes speaking, the owner can answer without the wake word
             if (wasSpeaking && !speaking) HandsFree.followUpEnds.set(System.currentTimeMillis() + WakeWord.FOLLOW_UP_MS)
             wasSpeaking = speaking
+            val now = System.currentTimeMillis()
+            if (awakeUntil != 0L && now > awakeUntil) { awakeUntil = 0; HandsFree.awake.value = false }
+            // The overlay leaves once IRA is done: not speaking, not working, nothing more expected.
+            if (IraOverlay.visible) {
+                if (onScreen) IraOverlay.hide()
+                else if (!speaking && !HandsFree.busy && !HandsFree.awake.value && now > HandsFree.followUpEnds.get() + 400) {
+                    HandsFree.pendingConfirm = null
+                    IraOverlay.hide()
+                } else if (!speaking && !HandsFree.busy && now < HandsFree.followUpEnds.get()) IraOverlay.show(this, CoreState.LISTENING, lastShown)
+            }
             val should = !speaking && !HandsFree.busy && !(onScreen && HandsFree.screenBlocks)
             if (should && !listening) { listener.start(events) { System.currentTimeMillis() < HandsFree.followUpEnds.get() }; listening = true }
             if (!should && listening) { withContext(Dispatchers.IO) { listener.stop() }; listening = false; HandsFree.awake.value = false }
@@ -120,12 +139,19 @@ class HandsFreeService : Service() {
     }
 
     private val events = object : WakeListener.Events {
-        override fun onAwake() { HandsFree.awake.value = true; HandsFree.screen?.onAwake() }
+        override fun onAwake() {
+            HandsFree.awake.value = true
+            HandsFree.screen?.onAwake()
+            tick()
+            if (HandsFree.screen == null) show(CoreState.LISTENING, "Listening…")
+        }
         override fun onCommand(text: String) {
             HandsFree.awake.value = false
             HandsFree.followUpEnds.set(0)
+            awakeUntil = 0
             val screen = HandsFree.screen
             val waiting = HandsFree.pendingConfirm
+            if (screen == null) show(CoreState.THINKING, text.replaceFirstChar { it.uppercase() })
             when {
                 screen != null -> screen.onCommand(text)
                 waiting != null -> {
@@ -135,21 +161,44 @@ class HandsFreeService : Service() {
                             val settings = DeviceSettings(this@HandsFreeService)
                             run(waiting, CapabilityRegistry(this@HandsFreeService, settings.allowedPackages), settings, confirmed = true)
                         }
-                        WakeWord.isNo(text) -> Speaker.say(this@HandsFreeService, "Okay, I won't do that.")
+                        WakeWord.isNo(text) -> tell("Okay, I won't do that.")
                         else -> answer(text)
                     }
                 }
                 else -> answer(text)
             }
         }
+        /** "IRA" alone: a chime and 6 s to say the command (faster than speaking "Yes?"). */
         override fun onWakeOnly() {
-            HandsFree.awake.value = false
-            val screen = HandsFree.screen
-            if (screen != null) screen.onWakeOnly() else Speaker.say(this@HandsFreeService, "Yes?")
+            val until = System.currentTimeMillis() + 6_000
+            awakeUntil = until
+            HandsFree.followUpEnds.set(until)
+            HandsFree.awake.value = true
+            chime()
+            if (HandsFree.screen == null) show(CoreState.LISTENING, "Listening…")
         }
-        override fun onAsleep() { HandsFree.awake.value = false }
-        override fun onLevel(level: Float) { HandsFree.level.value = level }
+        override fun onAsleep() { HandsFree.awake.value = false; if (HandsFree.screen == null) IraOverlay.hide() }
+        override fun onLevel(level: Float) { HandsFree.level.value = level; IraOverlay.level(level) }
         override fun onStatus(message: String) { HandsFree.status.value = message }
+    }
+
+    private var lastShown = ""
+
+    private fun show(state: CoreState, text: String) { lastShown = text; IraOverlay.show(this, state, text) }
+
+    /** Say it, and show it in the overlay. */
+    private fun tell(text: String) { show(CoreState.SPEAKING, text); Speaker.say(this, text) }
+
+    /** A short buzz when "IRA" is heard (a sound here would land inside the owner's sentence). */
+    private fun tick() = runCatching {
+        getSystemService(android.os.Vibrator::class.java)
+            ?.vibrate(android.os.VibrationEffect.createOneShot(25, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
+    private fun chime() = runCatching {
+        val tone = android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 70)
+        tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 140)
+        scope.launch { delay(400); tone.release() }
     }
 
     /** IRA isn't on screen: answer out loud here, as the screen would. */
@@ -162,7 +211,7 @@ class HandsFreeService : Service() {
                 val registry = CapabilityRegistry(this@HandsFreeService, settings.allowedPackages)
                 val instant = Instant.match(text, settings.deviceId, registry.capabilities)
                 if (instant != null) {
-                    if (instant.reply.isNotEmpty()) Speaker.say(this@HandsFreeService, instant.reply)
+                    if (instant.reply.isNotEmpty()) tell(instant.reply)
                     instant.action?.let { run(it, registry, settings) }
                     return@launch
                 }
@@ -171,13 +220,13 @@ class HandsFreeService : Service() {
                 val response = if (link != null && link.connected) link.request(text, here)
                     else BrainClient().request(settings.urls.first(), settings.token, text, settings.deviceId, registry.capabilities, here)
                 val quietAction = response.actions.isNotEmpty() || response.confirmations.isNotEmpty()
-                response.reply?.takeIf { it.isNotBlank() }?.let { Speaker.say(this@HandsFreeService, it) }
-                    ?: run { if (!quietAction) Speaker.say(this@HandsFreeService, "I didn't get an answer.") }
+                response.reply?.takeIf { it.isNotBlank() }?.let { tell(it) }
+                    ?: run { if (!quietAction) tell("I didn't get an answer.") }
                 Protocol.actionsForDevice(response.actions, settings.deviceId).forEach { run(it, registry, settings) }
-                if (response.confirmations.isNotEmpty()) Speaker.say(this@HandsFreeService, "Open IRA to confirm that.")
+                if (response.confirmations.isNotEmpty()) tell("Open IRA to confirm that.")
             } catch (e: Exception) {
                 Log.e("IRA-wake", "background request failed", e)
-                Speaker.say(this@HandsFreeService, "I couldn't reach my brain just now.")
+                tell("I couldn't reach my brain just now.")
             } finally {
                 HandsFree.busy = false
             }
@@ -198,7 +247,7 @@ class HandsFreeService : Service() {
             action.capability == "flashlight" && !camera -> "Open IRA once to allow flashlight control."
             else -> runCatching { registry.execute(action, settings.deviceId) }.getOrElse { (it as? IllegalStateException)?.message ?: "I couldn't complete that action." }
         }
-        if (action.capability != "announce") Speaker.say(this, message)
+        if (action.capability != "announce") tell(message)
     }
 
     private fun notification(): Notification {

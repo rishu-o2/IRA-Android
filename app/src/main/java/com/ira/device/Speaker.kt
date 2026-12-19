@@ -26,7 +26,11 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object Speaker {
     private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).build()
-    private val queue = LinkedBlockingQueue<Pair<Int, String>>()
+    private class Line(val gen: Int, val text: String, val audio: java.util.concurrent.Future<ByteArray?>)
+    private val queue = LinkedBlockingQueue<Line>()
+    // Voices are fetched one after another, ahead of playback: the next piece is ready when the
+    // one being spoken ends.
+    private val fetcher = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "ira-voice-fetch").apply { isDaemon = true } }
     private val generation = AtomicInteger()
     @Volatile private var player: MediaPlayer? = null
     @Volatile private var tts: TextToSpeech? = null
@@ -52,7 +56,29 @@ object Speaker {
         if (clean.isEmpty()) return
         ensureStarted(context)
         speaking = true
-        queue.put(generation.get() to clean)
+        val gen = generation.get()
+        val app = context.applicationContext
+        for (piece in pieces(clean)) queue.put(Line(gen, piece, fetcher.submit<ByteArray?> {
+            if (gen != generation.get()) null else runCatching { fetch(app, piece) }.getOrNull()
+        }))
+    }
+
+    private val sentenceEnd = Regex("(?<=[.!?।])\\s+")
+
+    /**
+     * A long reply starts with its first sentence alone (the voice service needs about 1.5 s for a
+     * sentence, 5 s or more for a paragraph); the rest follows in pieces of up to 320 characters.
+     * Short replies stay whole, for one natural intonation.
+     */
+    fun pieces(text: String, quickStart: Int = 120, limit: Int = 320): List<String> {
+        val sentences = text.trim().split(sentenceEnd).filter { it.isNotBlank() }
+        if (text.length <= quickStart || sentences.size < 2) return listOf(text.trim())
+        val out = mutableListOf(sentences[0])
+        for ((i, sentence) in sentences.drop(1).withIndex()) {
+            if (i > 0 && out.last().length + 1 + sentence.length <= limit) out[out.lastIndex] = out.last() + " " + sentence
+            else out += sentence
+        }
+        return out
     }
 
     fun stop() {
@@ -78,20 +104,22 @@ object Speaker {
 
     private fun loop() {
         while (true) {
-            val (gen, text) = queue.take()
+            val line = queue.take()
+            val gen = line.gen
             if (gen == generation.get()) {
                 val context = appContext ?: continue
-                val played = runCatching { playNatural(context, text, gen) }.getOrDefault(false)
-                if (!played && gen == generation.get()) speakWithPhoneVoice(text, gen)
+                val audio = runCatching { line.audio.get(20, TimeUnit.SECONDS) }.getOrNull()
+                val played = audio != null && runCatching { play(context, audio, gen) }.getOrDefault(false)
+                if (!played && gen == generation.get()) speakWithPhoneVoice(line.text, gen)
             }
             if (queue.isEmpty()) speaking = false
         }
     }
 
-    /** IRA's voice from the brain. False when it isn't available, so the phone's voice is used. */
-    private fun playNatural(context: Context, text: String, gen: Int): Boolean {
+    /** IRA's voice for [text] from the brain, or null when it isn't available (the phone's voice is used). */
+    private fun fetch(context: Context, text: String): ByteArray? {
         val settings = DeviceSettings(context)
-        if (!settings.isPaired) return false
+        if (!settings.isPaired) return null
         // The brain in use first, then the others: IRA Brain on a phone can't make the voice (no
         // edge-tts there) but the laptop standby can.
         val urls = (listOfNotNull(IraLink.link?.activeUrl) + settings.urls).distinct().mapNotNull(::speakUrl)
@@ -104,8 +132,11 @@ object Speaker {
             }.getOrNull()
             if (audio != null && audio.isNotEmpty()) break
         }
-        if (audio == null) return false
-        if (audio.isEmpty() || gen != generation.get()) return gen != generation.get()
+        return audio?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun play(context: Context, audio: ByteArray, gen: Int): Boolean {
+        if (gen != generation.get()) return true
         val file = File(context.cacheDir, "ira-voice.mp3").apply { writeBytes(audio) }
         val done = CountDownLatch(1)
         current = done

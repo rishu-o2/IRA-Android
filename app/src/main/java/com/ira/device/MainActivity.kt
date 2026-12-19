@@ -46,8 +46,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             else SpeechRecognizer.createSpeechRecognizer(this)
         }
         LinkService.start(this)
+        assistRequested(intent)
         // IRA's own voice (made by the brain), or the phone's when that isn't available.
         setContent { IraApp(recognizer, { Speaker.stop() }, { text -> Speaker.stop(); Speaker.say(this, text) }) }
+    }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); assistRequested(intent) }
+    /** Opened as the phone's assistant (long-press power or home, like Siri): listen at once, no "IRA" needed. */
+    private fun assistRequested(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_ASSIST || intent?.action == Intent.ACTION_VOICE_COMMAND) {
+            HandsFree.followUpEnds.set(System.currentTimeMillis() + 8_000)
+            HandsFree.awake.value = true
+        }
     }
     override fun onResume() { super.onResume(); IraLink.appVisible = true }
     override fun onPause() { IraLink.appVisible = false; super.onPause() }
@@ -311,7 +320,7 @@ private fun IraApp(recognizer: SpeechRecognizer?, stopSpeech: () -> Unit, speak:
                     else -> sendRequest(text)
                 }
             }
-            override fun onWakeOnly() { speak("Yes?") }
+            override fun onWakeOnly() {}  // the service chimes and waits for the command
         }
         onDispose { HandsFree.screen = null }
     }

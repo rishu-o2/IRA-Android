@@ -80,6 +80,9 @@ class WhatsAppSender : AccessibilityService() {
         @Volatile private var instance: WhatsAppSender? = null
         @Volatile private var armed: Armed? = null
 
+        /** The running helper, whose window IRA's overlay can use; null when it is off. */
+        fun service(): AccessibilityService? = instance
+
         /** Whether the owner turned IRA's Send helper on in Accessibility settings. */
         fun enabled(context: Context): Boolean {
             if (instance != null) return true
