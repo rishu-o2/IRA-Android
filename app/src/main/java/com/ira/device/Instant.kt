@@ -36,6 +36,7 @@ object Instant {
     private val time = Regex("(?:what(?:'s| is) the time|what time is it|tell me the time|(?:the )?time|time kya hai|kitne baje hai[n]?|current time)")
     private val date = Regex("(?:what(?:'s| is) (?:the |today's )?date(?: today)?|what day is (?:it|today)|today's date|(?:the )?date|aaj kya date hai)")
     private val battery = Regex("(?:how much |what(?:'s| is) (?:the |my )?)?battery(?: level| status| percentage)?(?: is)?(?: left)?|is (?:the |my )?phone charging")
+    private val status = Regex("(?:give me (?:a |the )?|run (?:a |the )?)?(?:full |system |phone )?(?:status|status report|diagnostics?|system check|systems? status)(?: report)?")
     private val torch = Regex("(?:turn |switch )?(?:the )?(?:flashlight|torch|flash) (on|off)|turn (on|off) (?:the )?(?:flashlight|torch|flash)")
     private val volume = Regex("(?:set |change |put )?(?:the )?volume (?:to |at )?(\\d{1,3})\\s*(?:%|percent)?")
     private val alarm = Regex("(?:set |make |create )?(?:an |a )?alarm (?:for |at )?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|a\\.m\\.|p\\.m\\.)?(?: (?:in the |at |tonight|this )?(morning|evening|night|afternoon))?")
@@ -49,6 +50,7 @@ object Instant {
         fun can(name: String) = name in capabilities
         time.matchEntire(command)?.let { return Result("It's ${now.format(DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH))}.") }
         date.matchEntire(command)?.let { return Result("Today is ${now.format(DateTimeFormatter.ofPattern("EEEE, d MMMM yyyy", Locale.ENGLISH))}.") }
+        if (can("status_report")) status.matchEntire(command)?.let { return Result("", action(device, "status_report", JSONObject())) }
         if (can("get_battery")) battery.matchEntire(command)?.let { return Result("", action(device, "get_battery", JSONObject())) }
         if (can("flashlight")) torch.matchEntire(command)?.let { m ->
             val on = (m.groupValues[1].ifEmpty { m.groupValues[2] }) == "on"

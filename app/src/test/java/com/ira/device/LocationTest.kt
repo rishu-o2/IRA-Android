@@ -37,3 +37,20 @@ class LowBatteryTest {
         assertEquals("Your phone's battery is running low. You may want to charge it.", LinkService.lowBatteryLine(null))
     }
 }
+
+class PhoneStatusTest {
+    private val ok = PhoneStatus.Stats(62, false, 31, 80.0, 256.0, 55, "Wi-Fi", true)
+    @Test fun aHealthyPhoneReportsNormal() {
+        assertEquals("Phone systems normal, boss. Battery 62 percent, on battery. Storage 80 of 256 gigabytes free. Memory 55 percent used. Online over Wi-Fi.",
+            PhoneStatus.report(ok))
+    }
+    @Test fun problemsComeFirst() {
+        val text = PhoneStatus.report(ok.copy(battery = 12, freeGb = 9.0, network = null, brainConnected = false))
+        assertEquals(true, text.startsWith("Attention needed: the battery is at 12 percent and not charging; storage is nearly full, 9 gigabytes left; there is no internet connection; I'm not connected to my brain."))
+    }
+    @Test fun statusReportIsAnInstantCommand() {
+        for (said in listOf("status report", "IRA, give me a status report", "diagnostics", "system status"))
+            assertEquals(said, "status_report", Instant.match(said, "phone", CapabilityPolicy.names)?.action?.capability)
+        assertEquals(null, Instant.match("what is the status of my order", "phone", CapabilityPolicy.names))
+    }
+}
