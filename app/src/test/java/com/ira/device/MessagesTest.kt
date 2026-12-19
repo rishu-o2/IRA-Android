@@ -54,3 +54,17 @@ class MediaTest {
         org.junit.Assert.assertThrows(Exception::class.java) { CapabilityPolicy.validate("media_control", org.json.JSONObject().put("action", "delete")) }
     }
 }
+
+class EyesTest {
+    @Test fun lookingIsAnInstantCommandWithTheQuestion() {
+        val names = CapabilityPolicy.names
+        for (said in listOf("what is this", "IRA, what's that", "read this for me", "what does this say", "translate this", "what am I looking at"))
+            assertEquals(said, "look", Instant.match(said, "phone", names)?.action?.capability)
+        assertEquals("What does this say?", Instant.match("what does this say", "phone", names)!!.action!!.args.getString("question"))
+        assertNull(Instant.match("what is this song called", "phone", names))
+    }
+    @Test fun thePhotoGoesToTheBrainsSeeAddress() {
+        assertEquals("http://rishu.tail434be4.ts.net:8765/v1/see", Eyes.seeUrl("ws://rishu.tail434be4.ts.net:8765/v1/device"))
+        assertTrue("look" in CapabilityPolicy.opensScreen)
+    }
+}
