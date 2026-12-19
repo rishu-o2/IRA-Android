@@ -16,7 +16,7 @@ import kotlin.math.roundToInt
 fun interface CapabilityExecutor { fun execute(args: JSONObject): String }
 
 object CapabilityPolicy {
-    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "announce", "set_alarm", "set_timer",
+    val names = listOf("set_volume", "flashlight", "open_app", "get_battery", "status_report", "announce", "set_alarm", "set_timer",
         "open_app_named", "dial_number", "compose_sms", "compose_whatsapp", "send_whatsapp", "call_contact", "whatsapp_call", "navigate", "play_youtube", "play_spotify", "web_search")
 
     /** Actions that open another app's screen. Android only allows that while IRA is on screen. */
@@ -36,6 +36,7 @@ object CapabilityPolicy {
             "open_app" -> CapabilitySpec(name, mapOf("package_name" to ArgSpec("string")),
                 "Open an app on the phone. Allowed package names: " + allowedPackages.sorted().joinToString(", "))
             "get_battery" -> CapabilitySpec(name, emptyMap(), "Read the phone's battery level")
+            "status_report" -> CapabilitySpec(name, emptyMap(), "Full status report of the phone: battery, storage, memory, network, problems")
             "announce" -> CapabilitySpec(name, mapOf("text" to ArgSpec("string")), "Say a short message out loud on the phone (reminders use this)")
             "set_alarm" -> CapabilitySpec(name, mapOf("hour" to ArgSpec("int", 0, 23), "minute" to ArgSpec("int", 0, 59), "label" to ArgSpec("string")),
                 "Set an alarm on the phone's clock (24-hour time)")
@@ -83,7 +84,7 @@ object CapabilityPolicy {
                 val packageName = args.get("package_name")
                 require(packageName is String && packageName.matches(Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+"))) { "package_name must be a valid package name" }
             }
-            "get_battery" -> exactKeys(args)
+            "get_battery", "status_report" -> exactKeys(args)
             "announce" -> { exactKeys(args, "text"); text(args, "text") }
             "set_alarm" -> {
                 exactKeys(args, "hour", "minute", "label")
@@ -166,6 +167,31 @@ class CapabilityRegistry(private val context: Context, allowedPackages: Set<Stri
             val scale = battery?.getIntExtra("scale", -1) ?: -1
             require(level >= 0 && scale > 0) { "Battery status unavailable" }
             "Battery is ${level * 100 / scale} percent"
+        },
+        "status_report" to CapabilityExecutor { args ->
+            CapabilityPolicy.validate("status_report", args)
+            val battery = context.registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = battery?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = battery?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val plugged = (battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
+            val temperature = (battery?.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0) / 10
+            val disk = android.os.StatFs(android.os.Environment.getDataDirectory().path)
+            val memory = android.app.ActivityManager.MemoryInfo().also {
+                context.getSystemService(android.app.ActivityManager::class.java).getMemoryInfo(it)
+            }
+            val net = context.getSystemService(android.net.ConnectivityManager::class.java)
+            val caps = net.getNetworkCapabilities(net.activeNetwork)
+            val network = when {
+                caps == null -> null
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile data"
+                else -> "a network"
+            }
+            PhoneStatus.report(PhoneStatus.Stats(
+                battery = if (level >= 0 && scale > 0) level * 100 / scale else null, plugged = plugged, temperatureC = temperature,
+                freeGb = disk.availableBytes / 1e9, totalGb = disk.totalBytes / 1e9,
+                memoryUsedPercent = if (memory.totalMem > 0) (100 - memory.availMem * 100 / memory.totalMem).toInt() else null,
+                network = network, brainConnected = IraLink.link?.connected == true))
         },
         "announce" to CapabilityExecutor { args ->
             CapabilityPolicy.validate("announce", args)
